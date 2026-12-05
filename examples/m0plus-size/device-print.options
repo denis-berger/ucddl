@@ -1,0 +1,2 @@
+# The printers of reading, for firmware-json, -line, -yaml, -edn
+reading print=json,line,yaml,edn

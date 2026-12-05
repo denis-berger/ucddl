@@ -1,0 +1,6 @@
+; An entry of a log: where it comes from, and some values.
+
+log = {                               ;@ root
+  &(source: 1) => tstr .size (1..16),
+  &(values: 2) => [* uint .size 2],   ;@ max=8
+}

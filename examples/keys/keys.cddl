@@ -1,0 +1,32 @@
+; Each way to write the key of a map field, and the C name that it gives.
+
+reading = {                                     ;@ root
+    reading-id         => uint .size 2,         ; constant: id, without the prefix of the map
+    &(temp: 2)         => -400..1250,           ; name with the key: temp ;@ div=10 json=temperature
+  ? 3                  => 0..100,               ; number: k3
+  ? 4: bool,                                    ; same: k4
+  ? -1                 => uint .size 4,         ; negative: k_1
+  ? 300                => bool,                 ; larger: k300
+  ? &(battery: -2)     => 0..100,               ; name with a negative key: battery
+  ? reading-unit       => tstr .size (1..8),    ; constant with a text value: unit
+  ? &(serial: "serial number") => tstr .size (1..16),  ; name with a text key: serial
+  ? place: tstr .size (1..16),                  ; text "place": place
+  ? "room name"        => tstr .size (1..16),   ; text: room_name
+  ? reading-link       => link,                 ; link
+  ? 6                  => bool,                 ; option on the field: heater, k6 in the JSON ;@ name=heater
+  ? reading-fan        => bool,                 ; option on the constant: fan_on, fan in the JSON
+}
+
+reading-id   = 1
+reading-unit = "unit"
+reading-link = 5
+reading-fan  = 7                                ;@ name=fan_on
+
+; src-node and dst-node would both be node: they keep their whole name
+link = {
+    src-node => uint .size 1,
+    dst-node => uint .size 1,
+}
+
+src-node = 0
+dst-node = 1

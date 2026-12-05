@@ -1,0 +1,11 @@
+# All the CDDL of RFC 8428, as it is: ../../tests/senml.cddl. The options keep what this device uses, so that a record is smaller.
+
+SenML-Pack          root max=8
+numeric.number      type=f64     # times since 1970 need more than a float
+
+# Not used by this device: not in the structure, and skipped by the decoder
+record.bs           skip
+record.bver         skip
+record.s            skip
+record.ut           skip
+record.label        skip

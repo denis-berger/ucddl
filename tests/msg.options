@@ -1,0 +1,25 @@
+all                root strict
+all.all-u64        type=u64
+all.all-bool       name=flag
+all.all-opt        use
+all.all-def        use
+all.all-data       use
+all.all-key        inline
+all.all-hash       inline
+all.all-any        raw
+all.all-yes        use
+all.all-bits       bits=u64
+all.all-list       max=20
+all.all-list1      max=3
+all.all-nulls      max=4
+all.all-pairs      max=8
+all.all-lists      max=3
+all.all-lists.value max=5
+all.all-cmds       max=3
+all.all-new        skip
+small              type=u8
+parts.k5           max=3
+waves-k4.ta-uint8     max=400
+waves-k4.ta-float64le max=2
+step.2  max=2 name=set
+deep.k4  max=3

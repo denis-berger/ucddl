@@ -1,0 +1,12 @@
+; A device that sends readings and receives commands: only the encoder of one and the decoder of the other are linked.
+
+reading = {                                 ;@ root=enc
+  &(id: 1)            => uint .size 2,
+  &(temp: 2)          => -400..1250,        ; in 0.1 °C
+  ? &(humidity: 3)    => 0..100,
+}
+
+command = [                                 ;@ root=dec
+  cmd: &(cmd-reset: 0, cmd-every: 1, cmd-led: 2),
+  ? arg: uint .size 4,
+]
