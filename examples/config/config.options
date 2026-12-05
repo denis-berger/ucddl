@@ -1,0 +1,11 @@
+# strict: each optional field needs an option here, so that a new one in the CDDL is not forgotten.
+
+config                  root strict
+config.name             use
+config.every            use default=3600
+config.config-mode      use default=1
+config.inputs           max=8
+config.groups           max=4
+config.groups.value     max=8
+config.config-wifi      use
+input                   type=u8

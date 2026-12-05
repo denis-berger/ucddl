@@ -1,0 +1,43 @@
+; Messages protected on the links that need it, with the crypto of OSCORE (RFC 8613) without CoAP: AES-CCM-16-64-128, keys from HKDF.
+
+; What goes on a link. The receiver knows from its configuration which of the two each link must carry, never from the frame.
+frame = plain / protected                 ;@ root
+
+plain = bstr                              ; the encoded message, on a link that protects it itself
+
+protected = [
+  kid:        bstr .size (0..7),          ; sender ID
+  piv:        bstr .size (1..5),          ; sequence number, big endian without leading zeros (0 is h'00')
+  ciphertext: bstr .size (8..128),        ; the encoded message, then the tag of 8 bytes
+]
+
+; The application message, the same on every link
+reading = {                               ;@ root
+  &(id: 1)            => uint .size 2,
+  &(temp: 2)          => -400..1250,      ; in 0.1 °C
+  ? &(humidity: 3)    => 0..100,
+}
+
+; RFC 8613 3.2.1: input of HKDF for the keys and the common IV
+info = [                                  ;@ root=enc
+  id:         bstr,
+  id_context: bstr / nil,
+  alg_aead:   int,
+  type:       "Key" / "IV",
+  L:          uint .size 1,
+]
+
+; RFC 8613 5.4 and RFC 9052 5.3: the additional data of the AEAD. The options of CoAP are empty
+Enc_structure = [                         ;@ root=enc
+  context:      "Encrypt0",
+  protected:    bstr .size 0,
+  external_aad: bstr .cbor aad_array,
+]
+
+aad_array = [
+  oscore_version: 1,
+  algorithms:     [alg_aead: int],
+  request_kid:    bstr,
+  request_piv:    bstr,
+  options:        bstr .size 0,
+]

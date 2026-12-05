@@ -1,0 +1,277 @@
+; Each construct that ucddl.py supports
+
+all = {
+    all-u8     => 0..255,
+    all-u16    => uint .size 2,
+    all-u32    => 1..4294967295,
+    all-u64    => uint,
+    all-i8     => -100..100,
+    all-i16    => -1000..1000,
+    all-i32    => int,
+    all-bool   => bool,
+  ? all-opt    => 5..500,              ; has_ flag
+  ? all-def    => 10..1000,
+    all-text   => tstr .size (1..10),
+  ? all-data   => bstr,
+    all-key    => bstr .size 16,
+  ? all-hash   => bstr .size 4,
+    all-color  => color,
+    all-null   => -5..5 / null,
+    all-tnull  => tstr / null,
+  ? all-any    => any,
+    all-must   => true,
+  ? all-yes    => true,                ; false if absent
+  ? all-bits   => [* 1..40],            ; bits=u64 in the options
+    all-row    => row,
+    all-more   => more,
+    all-rec    => rec,
+  ? all-list   => [* uint .size 2],
+    all-list1  => [1*3 rec],
+  ? all-nulls  => [* int / null],
+    all-pairs  => { * 1..8 => int / null },
+  ? all-lists  => { * 1..8 => [* 1..40] },
+    all-id     => ident,
+  ? all-cmds   => [* cmd],
+    all-small  => small,               ; type=u8 in the options
+  ? all-new    => uint,                ; skipped in C
+}
+
+all-u8     = 0
+all-u16    = 1
+all-u32    = 2
+all-u64    = 3
+all-i8     = 4
+all-i16    = 5
+all-i32    = 6                   ;@ div=100
+all-bool   = 7
+all-opt    = 8                   ; with a comment before ;@ json=optional
+all-def    = 9                   ;@ default=100 div=10
+all-text   = 10
+all-data   = 11
+all-key    = 12                  ;@ secret
+all-hash   = 13
+all-color  = 14
+all-null   = 15
+all-tnull  = 16
+all-any    = 17
+all-must   = 18
+all-yes    = 19
+all-bits   = 20
+all-row    = 21
+all-more   = 22
+all-rec    = 23
+all-list   = 24
+all-list1  = 25
+all-nulls  = 26
+all-pairs  = 27
+all-lists  = 28
+all-id     = 29
+all-cmds   = 30
+all-small  = 31
+all-new    = 255
+
+more = {
+    more-ver   => 7,                   ; nothing in C
+  ? more-name  => "abc",               ; has_ flag only
+    more-time  => #6.1000(uint .size 4),
+  ? more-wrap  => #6.24(bstr .cbor rec),
+    more-level => level,
+    more-big   => -5000000000..5000000000,
+  ? more-size  => 1..1099511627775,    ;@ default=1
+  ? more-neg   => -7 / 3,
+    more-keys  => keys,
+    more-event => event,
+    more-same  => same,
+    more-reals => floats,
+    more-waves => waves,
+    more-parts => parts,
+    more-ctl   => controls,
+    more-set   => set,
+    more-seqs  => seqs,
+    more-deep  => deep,
+}
+
+more-ver   = 0
+more-name  = 1
+more-time  = 2
+more-wrap  = 3
+more-level = 4
+more-big   = 5
+more-size  = 6
+more-neg   = 7
+more-keys  = 8
+more-event = 9
+more-same  = 10
+more-reals = 11
+more-waves = 12
+more-parts = 13
+more-ctl   = 14
+more-set   = 15
+more-seqs  = 16
+more-deep  = 17
+
+; Optional groups: all the fields, or none
+parts = {
+    0 => bool,
+  ? place,
+  ? (3 => tstr, 4 => int / null, 5 => [* 0..9]),
+    6 => track
+}
+place = (
+    1 => -90.0..90.0,                  ;@ type=f32
+    2 => 0..359
+)
+track = [id: uint .size 1, ? (start: uint .size 1, end: uint .size 1, ? (via: tstr, by: bool))]
+
+controls = [
+    le: uint .le 100,
+    gt: int .gt -5,
+    both: (int .ge -5000000000) .lt 10,
+    real: (float .gt 0.0) .le 1.5,     ;@ type=f32
+    eq: uint .eq 7,
+  ? std: (uint .le 100) .default 5
+]
+
+; Not empty
+set = {
+  + (0 => uint .bits modes //
+     1 => tstr .regexp "[a-z]*" //
+     2 => bool,
+     3 => ~time                        ;@ type=u32
+  )
+}
+modes = &(run: 0, stop: 2, test: 9)
+
+; Optional and repeated items before others, repeated groups
+seqs = [
+    sig:   signed,
+  + low:   0..9,                       ;@ max=4
+  ? (from: 10..99, to: -9..99),
+    * note,                            ;@ max=3
+    steps: [2* step]                   ;@ max=4
+]
+signed = [to: tstr, ? sign: bstr, data: bstr]
+note = (note-id: -9..-1, ? note-text: tstr)
+step = (step-on, 0..9 // step-off, null // step-set, [+ bool])
+step-on  = 0
+step-off = 1
+step-set = 2
+
+; Optional fields that need others, integers and texts as keys
+deep = {
+    0 => decfrac,
+  ? (
+    1 => bool,
+  ? 2 => tstr,
+  ? (3 => 0..9, 4 => [* 0..9], ? 5 => bool),
+  ? 6 => [* 0..9]                                   ;@ max=3
+  ),
+    7 => { * (-5..5 / tstr .size (0..3)) => bool }  ;@ max=4
+}
+
+; Typed arrays of RFC 8746
+waves = {
+    0 => ta-uint16le,                  ;@ max=300
+  ? 1 => #6.85(bstr .size (4..15)),    ;@ max=5
+  ? 2 => ta-sint32be,                  ; a view
+    3 => [* ta-sint8],                 ;@ max=2 value.max=4
+    4 => ta-uint8 / ta-float64le / bool,
+  ? 5 => ta-uint64le,                  ;@ max=2
+    6 => #6.1003(#6.77(bstr .size 6)), ;@ max=9
+}
+
+floats = [
+    half:  float16,
+    temp:  float32,
+    pos:   float64,
+    any:   number,                   ;@ type=f32
+    hum:   0.0..100.0,               ;@ type=f32
+    neg:   -1.5...0.0,               ;@ type=f64
+    fixed: 1.5,
+    rows:  [* number],               ;@ max=3 value.type=f64
+  ? std:   float                     ;@ type=f32 default=21.5
+]
+
+event = {
+    0 => uint .size 4,
+  ((
+    1 => 0,
+    2 => rec                         ; content
+  ) // (
+    1 => 1,
+    2 => tstr .size (0..8),          ;@ secret
+  ? 3 => bool
+  ) // (
+    1 => 2,
+    4 => [* color]                   ;@ max=4
+  ))
+}
+
+; The decoder tries them in this order
+same = #6.1001(uint .size 2) / #6.1002(uint .size 2) / 0..9 / 100..200 / -5 / pair / one
+pair = [0, x: int]
+one  = [1, y: tstr .size (1..4), ? z: color]
+
+keys = {
+    -1         => uint .size 4,
+    keys-num   => uint .size 1,
+  ? keys-big   => bool,
+    keys-text  => tstr .size (0..5),
+    name: rec,
+  ? "a \"b\"": 5..500,                ;@ default=7 div=10
+  ? "code"     => bstr .size (1..8),   ;@ secret
+  ? units: { + tstr .size (1..3) => int },  ;@ max=3
+    5          => color,               ;@ json=five
+}
+
+keys-num   = 300
+keys-big   = -70000
+keys-text  = "text"
+
+level = level-low / level-mid / level-high
+
+level-low  = 1
+level-mid  = 5
+level-high = 9
+
+small = uint
+
+row = [
+    seq: uint .size 4,
+    1*   value                   ; values ;@ max=12
+]
+
+value = number / null            ;@ type=i32
+
+color = color-red / color-green / color-blue
+
+color-red   = 0
+color-green = 1                  ;@ json=GREEN
+color-blue  = 2
+
+rec = [
+    a: uint .size 1,
+    b: -10..10,                  ;@ json=bb div=10
+  ? c: tstr .size (0..5),
+  ? d: bool
+]
+
+ident = ident-num / ident-hash / ident-rec
+
+ident-num  = 0..1000
+ident-hash = bstr .size (2..8)
+ident-rec  = rec
+
+cmd = [
+    id: 1..4294967295,
+        body,
+  ? expire: uint .size 4
+]
+
+body = (
+  (0, rec) //
+  (1, null) //
+  (3, range)
+)
+
+range = [first: uint .size 4, last: uint .size 4]

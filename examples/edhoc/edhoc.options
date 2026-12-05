@@ -1,0 +1,5 @@
+# All the CDDL of RFC 9528, as it is: ../../tests/edhoc.cddl. Only message_1 is generated.
+
+message_1           root
+message_1.ead       max=3
+suites.suites-v0    max=4

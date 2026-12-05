@@ -1,0 +1,11 @@
+# All the CDDL of RFC 9052, as it is: ../../tests/cose.cddl. Only what these roots use is generated.
+
+COSE_Sign1_Tagged          root=dec
+header_map                 root=dec     # inside the protected headers
+Sig_structure              root=enc     # the bytes that are signed
+Generic_Headers.k2         max=4
+
+# The signature covers the protected headers as they were received: keep their bytes, decoded apart with header_map
+Headers.protected          raw
+Sig_structure.body_protected raw
+Sig_structure.sign_protected raw

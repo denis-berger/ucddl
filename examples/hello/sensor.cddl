@@ -1,0 +1,8 @@
+; A reading of a sensor: a map whose keys are small integers, the smallest form in CBOR.
+
+reading = {                                   ;@ root
+  &(id: 1)            => uint .size 2,
+  &(temp: 2)          => -400..1250,          ; in 0.1 °C ;@ div=10 json=temperature
+  ? &(humidity: 3)    => 0..100,              ; in %
+  ? &(label: 4)       => tstr .size (1..16),
+}

@@ -1,0 +1,20 @@
+; Configuration of a device, sent by a server. What is true for every program is here: limits, and how the JSON shows it.
+; What this program chooses to store is in config.options: sizes of the C arrays, defaults, smaller integers.
+
+config = {
+  ? &(name: 0)   => tstr .size (1..32),
+  ? &(every: 1)  => 60..86400,             ; seconds between two measures ;@ json=measureEvery
+  ? &(mode: 2)   => mode,
+  ? &(inputs: 3) => [* input],
+  ? &(groups: 4) => { * 1..8 => [* input] },
+  ? &(wifi: 5)   => wifi,
+  * int => any,                            ; newer keys: skipped
+}
+
+mode  = &(mode-off: 0, mode-eco: 1, mode-full: 2)
+input = uint                               ; number of an input of the device
+
+wifi = [
+  ssid:     tstr .size (1..32),
+  password: tstr .size (8..63),            ;@ secret
+]

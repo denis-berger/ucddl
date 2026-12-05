@@ -1,0 +1,6 @@
+; A menu: each entry has a title, and maybe entries below it. The rule contains itself.
+
+entry = {                                 ;@ root
+  &(title: 0)   => tstr .size (1..24),
+  ? &(below: 1) => [* entry],             ;@ max=4
+}
