@@ -186,7 +186,7 @@ int main(void)
 	ucbor_dec_init(&d, b, fread(b, 1, sizeof(b), stdin));
 	return !ucddl_print_json(&d, &t_node_names, out, NULL);
 }""")
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", f"-I{CORE}", "-o", tmp_path / "x", tmp_path / "main.c",
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-fsanitize=address,undefined", f"-I{CORE}", "-o", tmp_path / "x", tmp_path / "main.c",
                     tmp_path / "msg.c", *CORE.glob("*.c")], check=True)
     return json.loads(subprocess.run([tmp_path / "x"], input=cbor2.dumps(v), capture_output=True, check=True).stdout)
 

@@ -33,12 +33,12 @@ MAJORS = {"0": "uint", "1": "-2147483648..-1", "2": "bytes", "3": "text", "7.20"
           "7.25": "float16", "7.26": "float32", "7.27": "float64"}
 SYNTAX = "regexp", "pcre", "abnf", "abnfb"       # not checked
 LINE = "// " + "-" * 77
-FLAGS = {"root", "strict", "use", "raw", "skip", "inline", "cstr", "ptr", "secret", "soft"}
+FLAGS = {"root", "strict", "use", "raw", "skip", "inline", "cstr", "ptr", "secret", "soft", "append", "limits"}
 VALUES = {"root", "bits", "name", "max", "type", "default", "json", "div", "print"}
-OF_RULE = {"root", "strict", "name", "type", "div", "secret", "print"}
+OF_RULE = {"root", "strict", "name", "type", "div", "secret", "print", "limits"}
 OF_ROOT = OF_RULE | {"raw", "inline", "cstr", "ptr", "bits", "max"}     # if it is not a structure
 OF_JSON = {"json", "div", "secret"}
-STORAGE = {"use", "raw", "skip", "inline", "cstr", "ptr", "bits"}    # one of them in the file replaces that of the CDDL
+STORAGE = {"use", "raw", "skip", "inline", "cstr", "ptr", "bits", "append"}    # one of them in the file replaces that of the CDDL
 TYPES = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64"}
 RULE = r"([\w$@-]+)\s*(?:<[^>]*>\s*)?/{0,2}=(?!>)"
 CBOR_TYPES = {"UINT": "UCBOR_UINT", "MASK": "UCBOR_UINT", "BSTR": "UCBOR_BSTR", "BYTES": "UCBOR_BSTR", "TSTR": "UCBOR_TSTR",
@@ -1355,6 +1355,7 @@ class Compiler:
         self.tags = {}               # number of the tag of a root
         self.warned = set()
         self.kinds, self.forms = [], []      # handlers, in the order of the tables
+        self.appends = {}            # rule: {place: (C name, encoded key, rule of the items)} of its lists with append, in order
 
     # ---- Input ----
 
@@ -1912,6 +1913,8 @@ class Compiler:
             opts = {o: v for o, v in opts.items() if o not in ("name", "type")}
         if "skip" in opts:
             return None
+        if "limits" in opts and where not in self.rules:
+            stop(where, "limits: for a rule")
         if "bits" in opts:
             kind = self.bits_kind(where, type_, int(opts["bits"][1:]))
         else:
@@ -2440,6 +2443,9 @@ class Compiler:
             if not is_map and not optional and absent and (id(group) in flags and before != (group, False) or not group):
                 late = True
             before, absent = (group, optional), absent or optional or bool(group)
+            if type_ is not None and "append" in self.option(where):
+                self.append_list(rule, where, c, key, type_, is_map and optional and not group and not guard)
+                continue
             if type_ is None:
                 opts = self.option(where)
                 if opts.keys() - {"name", "use"}:
@@ -2493,6 +2499,22 @@ class Compiler:
                     f.tail, f.kind = False, replace(f.kind, bare=True, wraps=())
             return "GROUP" if hasattr(node, "bare") else "SEQ", result
         return "OPEN" if others else "KEYS" if keys else "MAP" if is_map else "TAIL" if result and result[-1].tail else "ARRAY", result
+
+    def append_list(self, rule, where, c, key, type_, can):
+        """List that the encoder adds item by item, after the rest of the map: not in the structure."""
+        t = self.single(type_)
+        entries = t.groupChoices[0].groupEntries if isinstance(t, ast.Array) and len(t.groupChoices) == 1 else []
+        e = entries[0] if len(entries) == 1 else None
+        item = self.single(e.type) if e and not e.key and self.occurrence(e.occurrence) in ("*", "+", "0*", "1*") else None
+        if not can:
+            stop(where, "append: only for an optional entry of a map, outside of an optional group")
+        if not isinstance(item, ast.Typename) or item.name not in self.rules:
+            stop(where, "append: only for a list of a rule, [* rule]")
+        # By place: the rules can be parsed twice, see cut()
+        lists = self.appends.setdefault(rule, {})
+        lists[where] = self.option(where).get("name") or c_name(c), key, item.name
+        if len(lists) > 8:
+            stop(where, "append: 8 lists of a map at most")
 
     @staticmethod
     def check_sequence(rule, node, skipped):
@@ -2878,7 +2900,7 @@ class Compiler:
                 h += ["\tunion {", *("\t\t" + self.c_decl(f, s) for f in values), "\t};"]
         else:
             h += counts
-        h += ["};", "", f"extern const struct ucddl_msg {s}_msg;", ""]
+        h += ["};", "", *self.limit_lines(rule, fields, s), f"extern const struct ucddl_msg {s}_msg;", ""]
         del self.done[rule]         # after those it uses
         c = []
         if form == "OPEN":
@@ -2892,6 +2914,56 @@ class Compiler:
             c += [f"static const struct ucddl_field {s}_some_fields[] = {{", f"\t{{ 0, 0, 0, 0, 0, {self.sub_index(f'&{s}_some')} }},", "};", "",
                   f"const struct ucddl_msg {s}_msg = {{", f"\t{s}_some_fields, &tables, sizeof(struct {s}), 1, UCDDL_MSG_FN + {self.handler('SOME')}", "};", ""]
         self.done[rule] = h, items_c + c
+
+    def limit_lines(self, rule, fields, s):
+        """Option limits: a #define for each limit that the CDDL gives to a field, or to the values of a list."""
+        if "limits" not in self.option(rule):
+            return []
+        lines = []
+        for f in fields:
+            k, name = f.kind, f"{s}_{f.name}".upper()
+            if f.is_list and k.kind == "LIST" and not k.items[0].has:
+                f = k.items[0]
+                k = f.kind
+            if k.kind in ("UINT", "INT") and k.low is not None:
+                bits = 8 * f.size
+                if (k.low, k.high) != ((0, 2**bits - 1) if k.kind == "UINT" else (-2**(bits - 1), 2**(bits - 1) - 1)):
+                    lines += [f"#define {name}_{m}\t" + (f"({x})" if (x := self.d_int(v))[0] == "-" else x) for m, v in (("MIN", k.low), ("MAX", k.high))]
+            elif k.kind in ("BSTR", "TSTR", "CSTR", "BYTES") and k.low is not None:
+                sizes = [("SIZE", k.high)] if k.low == k.high else [("SIZE_MIN", k.low), ("SIZE_MAX", k.high)]
+                lines += [f"#define {name}_{m}\t{v}" for m, v in sizes]
+        if not lines:
+            stop(rule, "limits: no field with limits")
+        return [*lines, ""]
+
+    def append_code(self, direct):
+        """_enc_begin(), _add() and _enc_end() of the lists with append. In the .h of the root, returns the C."""
+        c = []
+        enc = (lambda x, v: f"{x}_enc(e, {v})") if direct else (lambda x, v: f"ucddl_enc(e, &{x}_msg, {v})")
+        for rule, lists in self.appends.items():
+            for where, (_, _, item) in lists.items():
+                for r in (rule, item):
+                    if self.option(r).get("root") != "enc":
+                        stop(where, f"append: {r} must be a root=enc")
+                if self.tags.get(rule):
+                    stop(where, "append: not for a root with a tag")
+            s = self.struct(rule)
+            names = ", ".join(f"_{name}_add()" for name, _, _ in lists.values())
+            begin = f"bool {s}_enc_begin(struct ucbor_enc *e, const struct {s} *s, struct ucddl_list *l)"
+            end = f"bool {s}_enc_end(struct ucbor_enc *e, struct ucddl_list *l)"
+            h = ["", f"// Lists item by item. _enc_begin(), {names} until false, then _enc_end()"
+                 + (": one list after the other, the items of a list together" if len(lists) > 1 else ""), ""]
+            h += sorted({f"struct {self.struct(item)};" for _, _, item in lists.values()}) + ["", f"{begin};"]
+            c += [begin, "{", "\tsize_t map = e->len;", "", f"\treturn ucddl_list_begin(l, map, {enc(s, 's')});", "}", ""]
+            for n, (name, key, item) in enumerate(lists.values()):
+                i = self.struct(item)
+                add = f"bool {s}_{name}_add(struct ucbor_enc *e, struct ucddl_list *l, const struct {i} *item)"
+                h.append(f"{add};")
+                c += [add, "{", f"\tstatic const uint8_t key[] = {{ {', '.join(f'0x{b:02x}' for b in key)} }};", "",
+                      f"\treturn ucddl_list_add(e, l, {n}, key, sizeof(key)) && ucddl_list_added(e, l, {enc(i, 'item')});", "}", ""]
+            self.done[rule][0][-1:-1] = [*h, f"{end};"]
+            c += [end, "{", "\treturn ucddl_list_end(e, l);", "}", ""]
+        return c
 
     # ---- Direct code: ucbor calls instead of tables (--direct) ----
     # A value is written with its C expression v, and has: that of its flag or count, or None.
@@ -5350,6 +5422,7 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
                 self.done[rule] = rule_h, []
         else:
             c += self.tables_code(roots, ways)
+        c += self.append_code(direct)
         return self.finish(h, c, includes, names)
 
     def tables_code(self, roots, ways):

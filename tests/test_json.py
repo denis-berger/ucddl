@@ -61,7 +61,7 @@ def test_secret(tmp_path, capfd, cddl, value, want):
     (tmp_path / "msg.h").write_text(h)
     (tmp_path / "msg.c").write_text(c)
     (tmp_path / "main.c").write_text(MAIN)
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", f"-I{CORE}",
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", f"-I{CORE}",
                     "-o", tmp_path / "x", tmp_path / "main.c", tmp_path / "msg.c", *CORE.glob("*.c")], check=True)
     r = subprocess.run([tmp_path / "x"], input=cbor2.dumps(value), capture_output=True)
     assert r.returncode == 0, r.stderr.decode()

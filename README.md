@@ -343,6 +343,8 @@ them, before that of its group. `event-v1.name` in the file is for one, and `eve
 | `inline` | `bstr` | `uint8_t [n]` instead of a view, for a fixed size |
 | `cstr` | `tstr` | `const char *`, NULL if absent. Encoder only |
 | `ptr` | structure | Pointer to it, NULL if absent. The decoder puts it in the memory of `ucbor_dec_mem()`: smaller than the structure itself if it is rarely there |
+| `append` | optional `[* rule]` of a map | Not in the structure: the encoder adds the items one by one, after the rest of the map, until the buffer is full (List item by item). The map and the rule of the items are `root=enc`. 8 lists per map at most |
+| `limits` | rule | A `#define` for each limit that the CDDL gives to its fields: `ABC_RADIO_RSSI_MIN` and `_MAX` for a range narrower than the C type, `_SIZE`, or `_SIZE_MIN` and `_SIZE_MAX` for a string |
 | `soft` | optional structure in a map | A value that the decoder refuses does not refuse the message: the structure is as absent, and its `has_` flag, a `uint8_t`, is `UCDDL_REFUSED`. Decoder only, not in an optional group nor in a list |
 | `json=name` | field, value of an enum | Name in the JSON |
 | `div=100` | rule, field | The JSON has the value divided by this power of 10, 10^19 at most |
@@ -355,6 +357,23 @@ big endian arrays are only views.
 
 `field.value` is the values of a list, `field.key` the keys. `raw` is also the way to handle long lists without storage, and to decode a part whose
 errors must not refuse the rest.
+
+**List item by item**: with `append` on `req.rows`, the encoder of a map has no C array for the list. The items come one at a time, from
+the flash for example, and as many as fit are sent:
+
+```c
+struct ucddl_list l;
+
+abc_req_enc_begin(&e, &req, &l);                // the rest of the map
+while (next_row(&row) && abc_req_rows_add(&e, &l, &row))
+	;                                           // false: no room for this one, which is not written
+len = abc_req_enc_end(&e, &l) ? e.len : 0;      // count of the list and of the map
+```
+
+The key and the list are written with the first item: without any, the entry is absent. 255 items at most. A map with several lists
+has an `_add()` for each: the items of a list come together, and the first item of another list closes it, so that `_add()` of a list
+with items before is then false. The head of the list has 2
+bytes until `_enc_end()`: an item that would end exactly at the end of the buffer is not added.
 
 ## Examples
 
@@ -388,6 +407,7 @@ files, with valid and wrong messages, also recursive. `SEED=7 COUNT=1000 pytest 
 `test_recursive.py`: memory and depth of recursive rules. `test_more.py`: controls of RFC 9165, and what is rarely in a CDDL.
 `test_direct.py`: `--direct` against the tables, both in one program, on random CDDL, on the CDDL of `tests/` and of `test_random.py`, with definite
 and indefinite lengths: same result, same structure, same bytes.
+`test_append.py`: options `append` and `limits`, with the tables and `--direct`, for every size of buffer.
 
 ## Licence
 

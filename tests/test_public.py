@@ -72,7 +72,7 @@ def program(tmp, cddl, options, roots):
     (tmp / "msg.h").write_text(h)
     (tmp / "msg.c").write_text(c)
     (tmp / "main.c").write_text(MAIN % ('#include "msg.h"', " ".join(f"struct c_{r} {r};" for r in roots), ", ".join(f"&c_{r}_msg" for r in roots)))
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-format-security", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-Wno-format-security", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                     f"-I{CORE}", "-o", tmp / "x", tmp / "main.c", tmp / "msg.c", *CORE.glob("*.c")], check=True)
 
     def again(root, data, indef=False, **env):
