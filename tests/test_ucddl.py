@@ -9,11 +9,13 @@ Needs cmake and a host C compiler.
 """
 import hashlib
 import json
+import os
 import random
 import re
 import struct
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 from pathlib import Path
 
@@ -62,11 +64,18 @@ def exe(tmp_path_factory):
 
 def run(exe, *messages):
     """(value after a round trip or None, JSON or None) of each message."""
-    text = "".join((m if isinstance(m, bytes) else dumps(m)).hex() + "\n" for m in messages)
-    r = subprocess.run([exe, "all"], input=text, capture_output=True, text=True)
-    assert r.returncode == 0, r.stdout[-2000:] + r.stderr
+    lines = [(m if isinstance(m, bytes) else dumps(m)).hex() + "\n" for m in messages]
+    # Each message is also damaged 2000 times: in parallel, one process for each core
+    n = -(-len(lines) // (os.cpu_count() or 1))
+    with ThreadPoolExecutor() as pool:
+        runs = pool.map(lambda i: subprocess.run([exe, "all"], input="".join(lines[i:i + n]), capture_output=True, text=True),
+                        range(0, len(lines), n))
+    out = ""
+    for r in runs:
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr
+        out += r.stdout
     result = []
-    for line in r.stdout.splitlines():
+    for line in out.splitlines():
         msg, _, js = line.partition(" ")
         result.append((None if msg == "-" else bytes.fromhex(msg), None if js == "-" else json.loads(js)))
     assert len(result) == len(messages)
@@ -800,7 +809,7 @@ def test_choice_inside_a_group():
 @pytest.mark.parametrize("cddl, plain", [
     ("m = { * (1 => bool // 2 => tstr), * int => any }", "m = { ? 1 => bool, ? 2 => tstr }"),
     ("m = { 0 => bool, * $$g, * $$none }\n$$g //= (1 => bool, 2 => bool)\n$$g //= (h)\nh = (3 => bool // 4 => bool)", "m = { 0 => bool, ? (1 => bool, 2 => bool), ? 3 => bool, ? 4 => bool }"),
-    ("m = { &(k-a: 1) => c }\nc = &(red: 0, green: 5)", "m = { k-a => c }\nk-a = 1\nc = red / green\nred = 0\ngreen = 5"),
+    ("m = { &(k-a: 1) => c }\nc = &(red: 0, green: 5)", "m = { m-k-a => c }\nm-k-a = 1\nc = red / green\nred = 0\ngreen = 5"),
     ("m = [a: (uint .size 1) .within int, b: ~t, c: uint .bits (0 / 1 / 2)]\nt = #6.1(bool)", "m = [a: uint .size 1, b: bool, c: 0..7]"),
     ("m = [a: (0..9) .and (5..20), b: uint .and (0..9), c: (bstr .size (2..9)) .and (bstr .size (0..4)), d: (1 / 5 / 9) .and (2..20), e: (int .gt -5) .and (int .lt 5)]",
      "m = [a: 5..9, b: 0..9, c: bstr .size (2..4), d: 5 / 9, e: -4..4]"),
@@ -813,6 +822,17 @@ def test_same_code_with_controls(cddl, plain):
     options = "m root" + ("\n.feature without=j" if ".feature" in cddl else "")
     h, c = body(compile_(cddl, options, names=True))
     assert [h, c] == body(compile_(plain, names=True))
+
+
+def test_label_is_the_field():
+    """&(label: n): the label names the field, also when a rule has this name, when another map gives it another
+    value, or when the rule has a dash."""
+    cddl = "my-req = { &(done: 0) => [* done], ? &(cfg: 1) => uint, ? &(send-every: 2) => uint }\n" \
+           "my-reply = { &(cfg: 3) => uint }\ndone = [x: bool]"
+    options = "my-req root\nmy-reply root\nmy-req.done max=2\nmy-req.cfg type=u8\nmy-req.send-every type=u32\nmy-reply.cfg type=u16"
+    h, _ = compile_(cddl, options)
+    assert "struct t_done done[2];" in h and "uint8_t cfg;" in h and "uint32_t send_every;" in h
+    assert "uint16_t cfg;" in h         # my-reply
 
 
 def test_number_and_integer():
@@ -928,9 +948,12 @@ def test_root_group():
 
 
 def test_secret_without_names():
-    for m in "a: tstr, ;@ secret\n ? b: bool, c: int", "a: tstr, ;@ secret\n 2* b: bool ;@ max=3\n", "b: bool,\n * g ;@ max=2\n":
+    for m in "a: tstr, ;@ secret\n ? b: bool, c: int", "b: bool,\n * g ;@ max=2\n":
         _, c = compile_(f"m = [x: s]\ns = [\n {m}]\ng = (\n a: tstr, ;@ secret\n b: bool\n)", names=True)
         assert '{ "x", { NULL }, 0, UCDDL_N_SECRET, 0 }' in c, m
+    # Items at fixed places then a list: names by position, only a is secret
+    _, c = compile_("m = [x: s]\ns = [\n a: tstr, ;@ secret\n 2* b: bool ;@ max=3\n]", names=True)
+    assert "{ NULL, { NULL }, 0, UCDDL_N_SECRET, 0 },\n\t{ NULL, { NULL }, 0, UCDDL_N_VALUE, 0 }," in c and "UCDDL_NAMES_TUPLE" in c
 
 
 def test_same_end_of_names():

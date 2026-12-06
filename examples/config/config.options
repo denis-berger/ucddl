@@ -3,9 +3,9 @@
 config                  root strict
 config.name             use
 config.every            use default=3600
-config.config-mode      use default=1
+config.mode             use default=1
 config.inputs           max=8
 config.groups           max=4
 config.groups.value     max=8
-config.config-wifi      use
+config.wifi             use
 input                   type=u8

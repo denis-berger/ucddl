@@ -26,7 +26,7 @@ from cddlparser import ast, parse
 from cddlparser.errors import ParserError
 
 # Version of the generated C, in its sha256: increase it when the output changes (tests/test_ucddl.py, test_format). Read by ucddl.cmake.
-FORMAT = 2
+FORMAT = 4
 
 # Types written with their first byte
 MAJORS = {"0": "uint", "1": "-2147483648..-1", "2": "bytes", "3": "text", "7.20": "false", "7.21": "true", "7.22": "null", "7.23": "undefined",
@@ -72,6 +72,11 @@ def stop(where, why):
 
 def c_name(name):
     return re.sub(r"\W", "_", name.lstrip("$"))
+
+
+def field_name(key):
+    """Name of the field of a key: its label for &(label: 1), which can differ from the name of the constant."""
+    return getattr(key.type, "label", key.type.name)
 
 
 def is_number(node):
@@ -288,12 +293,13 @@ class Rules:
         self.consts = {n: int(t.value, 0) for n, r in self.rules.items() if (t := single(r.type)) and is_number(t)}
         for name in list(self.rules):
             self.inline_rule(name)
-        own = {f"{rule}.{e.key.type.name}" for rule, r in self.rules.items() if is_struct(single(r.type)) for e in self.fields(r.type)}
+        own = {f"{rule}.{field_name(e.key)}" for rule, r in self.rules.items() if is_struct(single(r.type)) for e in self.fields(r.type)}
         for rule, r in self.rules.items():
             for e in self.fields(r.type):
+                name = field_name(e.key)
                 for owner, alias in (getattr(e, "owner", None), self.alias), (getattr(e, "whole", None), self.whole):
-                    if owner and (alias is self.alias or f"{owner}.{e.key.type.name}" not in own):      # a: x, * (a: y)
-                        alias.setdefault(f"{owner}.{e.key.type.name}", []).append(f"{rule}.{e.key.type.name}")
+                    if owner and (alias is self.alias or f"{owner}.{name}" not in own):      # a: x, * (a: y)
+                        alias.setdefault(f"{owner}.{name}", []).append(f"{rule}.{name}")
 
     def all(self):
         return self.rules | self.generic
@@ -405,7 +411,7 @@ class Rules:
             self.depth -= 1
             self.alias.setdefault(name, []).append(new)
             for e in self.fields(r.type):
-                self.alias.setdefault(f"{name}.{e.key.type.name}", []).append(f"{new}.{e.key.type.name}")
+                self.alias.setdefault(f"{name}.{field_name(e.key)}", []).append(f"{new}.{field_name(e.key)}")
         node = single(self.node(new))
         node.made = True
         return node
@@ -623,7 +629,9 @@ class Rules:
             self.rules[name] = read(f"{name} = 0\n")[0]
             self.rules[name].type = copy.deepcopy(e.type)
         self.alias.setdefault(f"{rule}.{label}", []).append(name)
-        return single(self.node(name))
+        node = single(self.node(name))
+        node.label = label
+        return node
 
     def replace_made(self, node):
         """A use of a generic rule that is only a value, a name or a map with at least one entry."""
@@ -1075,7 +1083,7 @@ class Rules:
                 if hasattr(e, "others") and (inner := parentheses(e.others)) is not None:
                     e.others = self.inline(inner, f"{name}-{e.key.type.name}-key")
                 if e.key and isinstance(e.key.type, ast.Typename):
-                    e.type = self.inline(e.type, f"{name}-{e.key.type.name}")
+                    e.type = self.inline(e.type, f"{name}-{field_name(e.key)}")
                 elif not e.key and is_group(single(e.type)):
                     e.type = self.new_rule(f"{name}-choice", e.type)
         elif is_group(t) and self.selectable([g.groupEntries for g in t.groupChoices]):
@@ -1428,7 +1436,7 @@ class Compiler:
         for rule, r in (self.generic | self.rules).items():
             for e in Rules.fields(r.type):
                 const = not isinstance(single(r.type), ast.Array) and not e.key.hasColon and not hasattr(e.key, "text")
-                result[f"{rule}.{e.key.type.name}"] = e.key.type.name if const else None
+                result[f"{rule}.{field_name(e.key)}"] = e.key.type.name if const else None
             t = single(r.type)
             for e in t.groupChoices[0].groupEntries if isinstance(t, ast.Array) and len(t.groupChoices) == 1 else []:
                 if not e.key and isinstance(x := single(e.type), ast.Typename) and self.group_choice(x.name):
@@ -2022,7 +2030,7 @@ class Compiler:
                     and self.group_choice(group.name):
                 result.append((group.name, group.name, b"", None, occurrence == "?", False, together, None))
                 continue
-            name = e.key.type.name if e.key and isinstance(e.key.type, ast.Typename) else None
+            name = field_name(e.key) if e.key and isinstance(e.key.type, ast.Typename) else None
             key = self.key(e) if is_map else b""
             if name is None or key is None or occurrence not in ("", "?"):
                 stop(rule, "entry not supported: use raw for the fields that have this rule")
@@ -2033,7 +2041,7 @@ class Compiler:
             optional = occurrence == "?"
             if optional and self.can_be_null(e.type) and not self.options.get(f"{rule}.{name}", {}).keys() & {"raw", "skip"}:
                 optional, together = False, [None]          # as ? (a: x / null): 2 flags
-            result.append((name, self.short(name, is_map and not full and not hasattr(e.key, "text")), key, e.type, optional,
+            result.append((name, self.short_key(e.key, is_map and not full and not hasattr(e.key, "text")), key, e.type, optional,
                            getattr(e, "tail", False), together, getattr(e, "guard", None)))
         return is_map, result
 
@@ -2075,7 +2083,7 @@ class Compiler:
 
     def same_short(self, t):
         """a-label and b-label in the same map: they keep their whole name."""
-        names = [self.short(e.key.type.name, True) for e in t.groupChoices[0].groupEntries
+        names = [self.short_key(e.key, True) for e in t.groupChoices[0].groupEntries
                  if e.key and isinstance(e.key.type, ast.Typename) and not hasattr(e.key, "text") and not hasattr(e, "others")]
         return isinstance(t, ast.Map) and len(set(names)) < len(names)
 
@@ -2083,6 +2091,10 @@ class Compiler:
     def short(name, is_map):
         """Keys of a map have a prefix."""
         return (name.partition("-")[2] or name) if is_map else name
+
+    def short_key(self, key, is_map):
+        """The label of &(label: 1) has no prefix."""
+        return key.type.label if hasattr(key.type, "label") else self.short(key.type.name, is_map)
 
     @staticmethod
     def choice_name(name, rule, head, i):
@@ -4635,13 +4647,14 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
         """Array with a place for each item, an object if it has names. tail: list of the items after the fields."""
         table = self.p_names[names] if names is not None else None
         named = table is not None and table[0] == "ARRAY"
-        listed = self.p_list_row(names)
+        tuple_ = table is not None and table[0] == "TUPLE"
+        listed = table[1][-1] if tuple_ else self.p_list_row(names)
 
         keys = {}
 
         def head_of(body, p):
             """Name of the item at p, and the row of its value."""
-            row = table[1][p] if named and p < len(table[1]) else listed
+            row = table[1][p] if (named or tuple_) and p < len(table[1]) else listed
             if named and form == "edn":
                 body.put(f"/ {row.name} / " if row is not None else "")
             elif named:
@@ -5210,6 +5223,8 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
             return None
         elif e:
             rows, form = [self.names_item("NULL", 0, e.type, f"{where or rule}.value", f"{rule}-item")], "LIST"
+        elif isinstance(t, ast.Array) and (rows := self.names_tuple(t, rule)) is not None:
+            form = "TUPLE"
         elif isinstance(t, (ast.Map, ast.Array)):
             rows, form = self.names_form(self.names_rows(t, rule) or [], isinstance(t, ast.Map))
         return self.names_add(rule, rows, form)
@@ -5305,7 +5320,7 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
                 if self.hides(e.type, rule) or "secret" in self.options.get(f"{rule}.{e.key.type.name}.value", {}):
                     stop(f"{rule}.{e.key.type.name}", "secret: the JSON cannot hide it in the other entries of a map, use secret for the fields that have this rule")
                 continue
-            name = e.key.type.name if e.key and isinstance(e.key.type, ast.Typename) else None
+            name = field_name(e.key) if e.key and isinstance(e.key.type, ast.Typename) else None
             group = self.single(e.type)
             if not is_map and name is None and isinstance(group, ast.Typename) and self.group_choice(group.name):
                 rows += [(b"", f'"{n}"', f'\t{{ "{n}", {{ NULL }}, 0, UCDDL_N_VALUE, 0 }},') for n in (group.name, f"{group.name}-value")]
@@ -5314,16 +5329,41 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
                     return None
             else:
                 where = f"{rule}.{name}"
-                name_json = self.options.get(where, self.options.get(name, {}) if is_map and not hasattr(e.key, "text") else {}).get("json")
+                name_json = self.options.get(where, self.options.get(e.key.type.name, {}) if is_map and not hasattr(e.key, "text") else {}).get("json")
                 text = None
                 if is_map and key[0] >> 5 == 3:
                     # As ucddl_print_json() prints a text
                     text = self.names_text(key)
-                json_name = f'"{name_json or text or self.short(name, is_map and not full)}"'
+                json_name = f'"{name_json or text or self.short_key(e.key, is_map and not full)}"'
                 row = self.names_item(json_name, 0, e.type, where, f"{rule}-{name}")
                 if text is not None and not name_json and "{ NULL }, 0, UCDDL_N_VALUE" in row:
                     continue            # a text is its own name
                 rows.append((key if is_map else b"", json_name, row))
+        return rows
+
+    def names_tuple(self, t, rule):
+        """Rows of an array of items at fixed places then a list, [a: x, 1* y]: one for each item, the last one for those of
+        the list. Printed as an array, so without names. None for another array."""
+        entries = t.groupChoices[0].groupEntries if len(t.groupChoices) == 1 and not hasattr(t, "bare") else []
+        if not entries or not hasattr(entries[-1], "tail"):
+            return None
+        rows = []
+        for e in entries[:-1]:
+            group = self.single(e.type)
+            if (e.occurrence or hasattr(e, "together") or getattr(e, "items", False) or not e.key or not isinstance(e.key.type, ast.Typename)
+                    or isinstance(group, ast.Typename) and self.group_choice(group.name)):
+                return None
+            name = field_name(e.key)
+            rows.append(self.names_item("NULL", 0, e.type, f"{rule}.{name}", f"{rule}-{name}"))
+        e = entries[-1]
+        name = field_name(e.key)
+        item = single(e.type).groupChoices[0].groupEntries[0]
+        t = self.single(item.type)
+        while isinstance(t, ast.Typename) and t.name in self.rules and t.name not in self.consts:
+            t = self.single(self.rules[t.name].type)
+        if hasattr(item, "bare") or getattr(item, "items", False) or is_group(t):
+            return None             # several items for each one of the list: * (a: x, b: y)
+        rows.append(self.names_item("NULL", 0, item.type, f"{rule}.{name}", f"{rule}-{name}"))
         return rows
 
     def names_form(self, rows, is_map):
@@ -5369,12 +5409,16 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
 
     # ---- Output ----
 
-    def generate(self, name, includes=(), names=False, direct=False, enc_limits=True, lean=False, dec_limits=True):
+    def generate(self, name, includes=(), names=False, direct=False, enc_limits=True, lean=False, dec_limits=True, header=None):
+        """header: the .c includes header.h, that of the tables, instead of name.h. Its own .h is still returned."""
         roots = [r for r in self.rules if "root" in self.option(r)]
         if not roots:
             stop("options", "no root")
         if not (enc_limits and dec_limits and not lean or direct):
             stop("options", "--lean, --no-enc-limits, --no-dec-limits: with --direct only")
+        if header and not direct:
+            stop("options", "--header: with --direct only")
+        name = header or name
         for rule in self.rules:
             if "print" in self.option(rule) and ("root" not in self.option(rule) or not direct):
                 stop(rule, "print: for a root, with --direct")
@@ -5406,6 +5450,8 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
         if direct:
             c += self.d_code(roots, ways)
             prints, prints_h = self.p_out
+            if prints and header:
+                stop("options", "print: not with --header, the header of the tables does not declare the printers")
             c += prints
             if prints and not names:
                 c.insert(c.index(f'#include "{name}.h"') + 1, '#include "ucddl-text.h"')
@@ -5422,6 +5468,16 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
                 self.done[rule] = rule_h, []
         else:
             c += self.tables_code(roots, ways)
+            # The functions of --direct, on the tables: the caller and the .h do not depend on the mode
+            for rule in roots:
+                rule_h, s = self.done[rule][0], self.struct(rule)
+                at = rule_h.index(f"extern const struct ucddl_msg {s}_msg;") + 1
+                for way, x, const in ("enc", "e", "const "), ("dec", "d", ""):
+                    if rule in ways[way]:
+                        head = f"bool {s}_{way}(struct ucbor_{way} *{x}, {const}struct {s} *s)"
+                        rule_h.insert(at, head + ";")
+                        at += 1
+                        c += [head, "{", f"\treturn ucddl_{way}({x}, &{s}_msg, s);", "}", ""]
         c += self.append_code(direct)
         return self.finish(h, c, includes, names)
 
@@ -5496,11 +5552,14 @@ def main():
                    "depends on: keys seen twice (the last one wins), end of the maps and arrays (definite lengths only)")
     p.add_argument("--no-dec-limits", dest="dec_limits", action="store_false",
                    help="with --direct: the decoder does not check the limits of the values, only that they fit in C")
+    p.add_argument("--header", help="with --direct: no .h, the .c includes HEADER.h, written by the tables with the same CDDL, options, -I "
+                   "and --names (without .h)")
     a = p.parse_args()
     options = "" if a.options == "-" else Path(a.options).read_text(encoding="utf-8")
     h, c = Compiler(a.cddl.read_text(encoding="utf-8"), options, a.prefix).generate(a.out.name, a.includes, a.names, a.direct, a.enc_limits,
-                                                                                  a.lean, a.dec_limits)
-    a.out.with_name(a.out.name + ".h").write_text(h, encoding="utf-8")
+                                                                                  a.lean, a.dec_limits, a.header)
+    if not a.header:
+        a.out.with_name(a.out.name + ".h").write_text(h, encoding="utf-8")
     a.out.with_name(a.out.name + ".c").write_text(c, encoding="utf-8")
 
 

@@ -49,6 +49,11 @@ CHOICE = "\nc = pw / int" + PW
     ("m = bstr .cbor c" + MAP, cbor2.dumps({1: "hunter2"}), "***"),
     ("m = #6.24(bstr .cbor c)" + MAP, T(24, cbor2.dumps({1: "hunter2"})), "***"),
     ("m = [? a: int, b: pw]" + PW, [1, "hunter2"], "***"),
+    # Items at fixed places then a list: names by position
+    ("m = [\n a: pw,\n 1* b: int ;@ max=3\n]" + PW, ["hunter2", 1, 2], ["***", 1, 2]),
+    ("m = [\n a: int,\n 1* pw ;@ max=3\n]" + PW, [1, "hunter2", "x"], [1, "***", "***"]),
+    ("m = [\n a: e,\n 1* c ;@ max=3\n]\ne = &(x: 0, y: 1)\nc = [p: int, ? q: pw]" + PW, [1, [2, "hunter2"], [3]],
+     ["y", {"p": 2, "q": "***"}, {"p": 3}]),
     ("m = pw" + PW, "hunter2", "***"),
     # Secret as a whole
     ("m = c\nc = { 1 => tstr } ;@ secret", {1: "hunter2"}, "***"),

@@ -162,12 +162,12 @@ def test_pointer_is_cut_once():
     cddl = "a = [x: 0..9, ? b: b]\nb = { ? 1 => a, ? 2 => c }\nc = [a: a / null]\nr = [b: b]"
     for root in "a", "b", "r":
         h, _ = ucddl.Compiler(cddl, f"{root} root", "t").generate("x")
-        assert h.count("const struct t_a *") == 2 and "struct t_b b;" in h and "*b;" not in h
+        assert len(re.findall(r"const struct t_a \*\w+;", h)) == 2 and "struct t_b b;" in h and "*b;" not in h
     h, _ = ucddl.Compiler(cddl, "r root\na.b ptr", "t").generate("x")
-    assert h.count("const struct t_") == 1 and "const struct t_b *b;" in h and "struct t_a k1;" in h
+    assert len(re.findall(r"const struct t_\w+ \*\w+;", h)) == 1 and "const struct t_b *b;" in h and "struct t_a k1;" in h
     # Without recursion, or with raw: no pointer
     h, c = ucddl.Compiler(cddl, "r root\na.b raw", "t").generate("x")
-    assert "const struct t_" not in h and "PTR" not in re.sub("HAS_PTR", "", c)
+    assert not re.search(r"const struct t_\w+ \*\w+;", h) and "PTR" not in re.sub("HAS_PTR", "", c)
 
 
 def to_json(tmp_path, cddl, options, v):

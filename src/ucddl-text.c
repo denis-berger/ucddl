@@ -653,6 +653,8 @@ static void put_array(struct text *j, const struct ucddl_names *names, const uin
 				f->colon(j);
 		} else if (names != NULL && names->form == UCDDL_NAMES_LIST) {
 			name = &names->items[0];
+		} else if (names != NULL && names->form == UCDDL_NAMES_TUPLE) {
+			name = &names->items[i < names->n ? i : names->n - 1U];
 		}
 
 		put_value(j, name, depth);

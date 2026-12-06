@@ -43,25 +43,43 @@ endfunction()
 #
 #     ucddl_generate(proto.cddl proto.options abc proto-msg --names)		# proto-msg.c and .h, prefix abc_
 #     ucddl_generate(proto.cddl proto.options abc proto-direct --direct)	# code that calls ucbor, without tables
+#     ucddl_generate(proto.cddl proto.options abc proto-direct --direct --header proto-msg)	# only proto-direct.c, with proto-msg.h
 #     add_executable(app main.c proto-msg.c)
 function(ucddl_generate CDDL OPTIONS PREFIX OUT)
 	set(TOOL ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ucddl.py)
 	cmake_path(ABSOLUTE_PATH CDDL)
 	cmake_path(ABSOLUTE_PATH OUT)
+	set(HEADER ${OUT}.h)
+	set(OUTPUT ${OUT}.c ${OUT}.h)
+	list(FIND ARGN --header AT)
+	if(NOT AT EQUAL -1)
+		math(EXPR AT "${AT} + 1")
+		list(GET ARGN ${AT} HEADER)
+		cmake_path(GET OUT PARENT_PATH DIR)
+		set(HEADER ${DIR}/${HEADER}.h)
+		set(OUTPUT ${OUT}.c)
+	endif()
 	set(DEPS ${CDDL} ${TOOL})
 	if(NOT OPTIONS STREQUAL "-")
 		cmake_path(ABSOLUTE_PATH OPTIONS)
 		list(APPEND DEPS ${OPTIONS})
 	endif()
+	if(NOT AT EQUAL -1)
+		# The header of the tables is generated again with the .c, also if no target has the .c of the tables
+		list(APPEND DEPS ${HEADER})
+	endif()
 
 	find_package(Python3 3.10 COMPONENTS Interpreter QUIET)
 	if(NOT Python3_Interpreter_FOUND)
-		ucddl_check(${CDDL} ${OPTIONS} ${OUT}.h)
+		ucddl_check(${CDDL} ${OPTIONS} ${HEADER})
+		if(NOT AT EQUAL -1)
+			ucddl_check(${CDDL} ${OPTIONS} ${OUT}.c)		# not written with the header: has its own sha256
+		endif()
 		return()
 	endif()
 
 	file(GLOB PARSER ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cddlparser/*.py)
-	add_custom_command(OUTPUT ${OUT}.c ${OUT}.h
+	add_custom_command(OUTPUT ${OUTPUT}
 		COMMAND Python3::Interpreter ${TOOL} ${CDDL} ${OPTIONS} ${PREFIX} -o ${OUT} ${ARGN}
 		DEPENDS ${DEPS} ${PARSER}
 		COMMENT "ucddl.py ${CDDL}"

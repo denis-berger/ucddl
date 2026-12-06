@@ -37,6 +37,7 @@ enum ucddl_names_form {
 	UCDDL_NAMES_LIST,		// array or map, items[0] for each value
 	UCDDL_NAMES_KEYS,		// map with other keys than 0 to 255. items[n].name: the encoded keys, one after the other
 	UCDDL_NAMES_ITEM,		// items[0] for the item itself: a root that is secret
+	UCDDL_NAMES_TUPLE,		// array printed as an array: items[i] for item i, the last one for the following ones
 };
 
 struct ucddl_names {
