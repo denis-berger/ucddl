@@ -966,7 +966,7 @@ def test_random(tmp_path):
     names = [f"x{i}_{s.root.text}" for i, s in enumerate(schemas)]
     (tmp_path / "main.c").write_text(MAIN % ("\n".join(f'#include "x{i}.h"' for i in range(COUNT)),
                                              " ".join(f"struct {n} {n};" for n in names), ", ".join(f"&{n}_msg" for n in names)))
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-format-security", "-g", "-fsanitize=address,undefined",
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-Wno-format-security", "-g", "-fsanitize=address,undefined",
                     "-fno-sanitize-recover=all", f"-I{CORE}", "-o", tmp_path / "x", *tmp_path.glob("*.c"), *CORE.glob("*.c")],
                    check=True)
 

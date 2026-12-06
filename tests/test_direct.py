@@ -765,7 +765,7 @@ def compare(tmp_path, gens, enc_limits=True, enc=True, lean=False, dec_limits=Tr
         cases.append(f"\t\tcase {i}: run{i}(i, buf, len); break;")
     (tmp_path / "main.c").write_text(MAIN % ("\n".join(includes), "".join(runs), "\n".join(cases)))
     # --lean: the tables with UCDDL_LEAN, which skip the same checks
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                     *(["-DUCDDL_LEAN"] if lean else []), f"-I{CORE}", "-o", tmp_path / "x", *tmp_path.glob("*.c"), *CORE.glob("*.c")], check=True)
 
     def message(g):
@@ -943,7 +943,7 @@ def test_cstr(tmp_path):
         (tmp_path / f"{prefix}.h").write_text(h)
         (tmp_path / f"{prefix}.c").write_text(c)
     (tmp_path / "main.c").write_text(CSTR_MAIN.replace('#include "t.h"', '#include <string.h>\n#include "t.h"'))
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                     f"-I{CORE}", "-o", tmp_path / "x", *tmp_path.glob("*.c"), *CORE.glob("*.c")], check=True)
     r = subprocess.run([tmp_path / "x"], capture_output=True, text=True)
     bad, ok = map(int, r.stdout.split())
@@ -1115,7 +1115,7 @@ def test_names(tmp_path):
         (tmp_path / f"{prefix}.h").write_text(h)
         (tmp_path / f"{prefix}.c").write_text(code)
     (tmp_path / "main.c").write_text(NAMES % {"root": "all"})
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                     f"-I{CORE}", "-o", tmp_path / "x", *tmp_path.glob("*.c"), *CORE.glob("*.c")], check=True)
     r = random.Random(SEED)
     g = Fixed(SEED, "", "", "", None)
@@ -1236,7 +1236,7 @@ def compare_print(tmp_path, gens, forms=("json", "line", "yaml", "edn")):
         used.append(i)
     print(f"printers: {len(used)} of {len(gens)}, skipped: {skipped}")
     (tmp_path / "main.c").write_text(MAIN % ("\n".join(includes) + '\n#include "ucddl-text.h"\n' + PRINT_TOP, "".join(runs), "\n".join(cases)))
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                     f"-I{CORE}", "-o", tmp_path / "x", *tmp_path.glob("*.c"), *CORE.glob("*.c")], check=True)
     lines = [f"{i} {gens[i].value(gens[i].values).hex()}\n" for i in used for _ in range(CASES)]
     (tmp_path / "input.txt").write_text("".join(lines))

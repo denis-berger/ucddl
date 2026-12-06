@@ -185,3 +185,21 @@ static inline uint8_t ucddl_typed_shift(uint32_t tag)
 
 bool ucddl_enc(struct ucbor_enc *e, const struct ucddl_msg *m, const void *s);
 bool ucddl_dec(struct ucbor_dec *d, const struct ucddl_msg *m, void *s);
+
+// -----------------------------------------------------------------------------
+// List of a map encoded item by item (option append), for the generated _enc_begin(), _add() and _enc_end()
+
+struct ucddl_list {
+	size_t  map;		// head of the map
+	size_t  at;			// head of the open list
+	size_t  item;		// start of the item being added
+	uint8_t n;			// items of the open list, 255 at most
+	uint8_t open;		// open list + 1, 0: none
+	uint8_t done;		// lists closed, a bit each: 8 lists at most
+	bool    ok;			// the map is encoded
+};
+
+bool   ucddl_list_begin(struct ucddl_list *l, size_t map, bool ok);
+bool   ucddl_list_add(struct ucbor_enc *e, struct ucddl_list *l, uint8_t list, const uint8_t *key, size_t len);
+bool   ucddl_list_added(struct ucbor_enc *e, struct ucddl_list *l, bool ok);
+bool   ucddl_list_end(struct ucbor_enc *e, struct ucddl_list *l);

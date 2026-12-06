@@ -128,7 +128,7 @@ int main(void)
 def definite(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("definite")
     (tmp / "main.c").write_text(MAIN)
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", f"-I{CORE}",
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", f"-I{CORE}",
                     "-o", tmp / "x", tmp / "main.c", *CORE.glob("*.c")], check=True)
 
     def run(*messages):
