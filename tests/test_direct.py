@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 import cbor2
+import pytest
 
 HERE = Path(__file__).parent
 CORE = HERE.parent / "src"
@@ -749,7 +750,11 @@ def compare(tmp_path, gens, enc_limits=True, enc=True, lean=False, dec_limits=Tr
         for prefix, direct in (f"t{i}", False), (f"d{i}", True):
             c = ucddl.Compiler(g.cddl, options, prefix)
             c.D_ONCE = 1 if (i + SEED) % 2 else 99      # ucbor_dec_key() checks the keys seen twice, or the code of each key
-            h, code = c.generate(prefix, direct=direct, enc_limits=enc_limits or not direct, lean=lean and direct, dec_limits=dec_limits or not direct)
+            h, code = c.generate(prefix, direct=direct, enc_limits=enc_limits or not direct, lean=lean and direct, dec_limits=dec_limits or not direct,
+                                 header=f"{prefix}-tab" if direct and i % 2 else None)
+            if direct and i % 2:        # --header: the header of the tables, with the same prefix
+                h = ucddl.Compiler(g.cddl, options, prefix).generate(f"{prefix}-tab")[0]
+                prefix += "-tab"
             (tmp_path / f"{prefix}.h").write_text(h)
             (tmp_path / f"{prefix}.c").write_text(code)
             includes.append(f'#include "{prefix}.h"')
@@ -1184,7 +1189,7 @@ struct text {
 };
 
 static struct text want, got;
-static uint8_t     scratch[1 << 17];
+static uint8_t     scratch[1 << 17] __attribute__((unused));		// for .cbor only
 
 static void put(void *ctx, char c)
 {
@@ -1254,5 +1259,31 @@ def test_print_real(tmp_path):
     compare_print(tmp_path, real())
 
 
+TUPLE = """m = [x: t, y: r]
+t = [n: int, 1* pw]
+r = [a: e, 1* c]
+e = &(p: 0, q: 1)
+c = [u: int, ? v: tstr]
+pw = tstr ;@ secret
+"""
+
+
+def test_print_tuple(tmp_path):
+    """Items at fixed places then a list, [a: x, 1* y]: names by position, printed as an array."""
+    values = [[[1, "a"], [1, [2, "x"], [3]]], [[-5, "a", "b"], [0, [4]]]]
+    gens = schemas(TUPLE, "t.pw max=3\nr.c max=3", ["m"], lambda g, root: cbor2.dumps(g.r.choice(values)))
+    assert compare_print(tmp_path, gens) == 1
+
+
 def test_print_random(tmp_path):
     compare_print(tmp_path, random_schemas())
+
+
+@pytest.mark.parametrize("options, direct, error", [
+    ("m root", False, "--header: with --direct only"),
+    ("m root print=json", True, "print: not with --header"),
+])
+def test_header_errors(options, direct, error):
+    """--header: the header of the tables, which compare() also uses, does not declare the printers of print=."""
+    with pytest.raises(SystemExit, match=error):
+        ucddl.Compiler("m = {a: int}", options, "t").generate("t", direct=direct, header="h")

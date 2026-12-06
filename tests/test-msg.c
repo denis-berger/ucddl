@@ -36,14 +36,15 @@ static size_t again(const uint8_t *in, size_t len, uint8_t *buf, size_t size)
 	struct t_all a;
 
 	ucbor_dec_init(&d, in, len);
-	if (!ucddl_dec(&d, &t_all_msg, &a) || !ucbor_dec_done(&d))
+	// The functions of --direct, on the tables
+	if (!t_all_dec(&d, &a) || !ucbor_dec_done(&d))
 		return 0;
 
 	ucbor_enc_init(&e, buf, size);
 
 	// What was accepted can be encoded, except the content of an unknown command, and a map that only has unknown
 	// keys but cannot be empty
-	if (ucddl_enc(&e, &t_all_msg, &a))
+	if (t_all_enc(&e, &a))
 		return e.len;
 
 	const struct t_set *set = &a.more.set;

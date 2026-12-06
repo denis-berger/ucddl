@@ -48,6 +48,10 @@ if (!ucddl_dec(&dec, &abc_reply_msg, &r) || !ucbor_dec_done(&dec))
 	...
 ```
 
+Each root also has the functions of [Direct code](#direct-code), which call the tables: `abc_status_enc(&enc, &s)` is
+`ucddl_enc(&enc, &abc_status_msg, &s)`, and `abc_reply_dec(&dec, &r)` is `ucddl_dec(&dec, &abc_reply_msg, &r)`. Code that uses them builds in both modes,
+and the `.h` of both modes declares the same structures and functions.
+
 - The limits of the CDDL are checked in both directions.
 - Texts and byte strings point into the buffer that was decoded: keep it as long as the structure. For the encoder, `p == NULL` is absent or null, except for a required one that cannot be null: it is then empty.
 - Unknown map keys and additional array items are skipped.
@@ -76,6 +80,8 @@ for none. The same message for people, in other forms (here with the names of `e
 
 Unlike JSON, all of them show floats, tags (`1(1700000000)`, YAML `!1`), byte strings (`h'0a1b'`), `undefined` and `simple(16)`. EDN and YAML put an
 array, or a map of 4 members at most, on one line if nothing in it is an array or a map. What is `secret` is `"***"` in all of them.
+An array with names is printed as an object, except items at fixed places then a list, `[a: x, 1* y]`: an array, whose items have
+their names inside, `[1, {p: 2}, {p: 3}]`, and their enums.
 
 Each function only links its own form. Their `put_float`: NULL writes floats in hexadecimal and does not link them, `ucddl_text_put_float`
 writes them as numbers. `ucddl_text(&dec, names, UCDDL_TEXT_EDN, out, ctx)` takes the form at run time: it links all of them, and the floats.
@@ -102,7 +108,7 @@ ucddl.py proto.cddl proto.options abc -o proto-msg --direct     # also with --na
 ucddl_generate(proto.cddl proto.options abc proto-msg --direct)
 ```
 
-The same structures, but a function for each root instead of its table. The generic encoder and decoder (`ucddl-enc.c`, `ucddl-dec.c`) and
+The same structures and the same functions, but a function for each root instead of its table. The generic encoder and decoder (`ucddl-enc.c`, `ucddl-dec.c`) and
 their handlers are then not linked, only `ucbor`:
 
 ```c
@@ -115,6 +121,15 @@ if (!abc_reply_dec(&dec, &r) || !ucbor_dec_done(&dec))
 It accepts and refuses the same messages, and writes the same bytes and the same structures: the tests compare both on random CDDL and on
 the CDDL of `tests/`. Everything else is as with the tables: `ucbor_dec_mem()` for recursive rules, `ucbor_dec_init_indef()`, and the names of
 `--names` for `ucddl_print_*()`. The files say `// direct: calls ucbor, no tables` on their third line.
+
+Its header is that of the tables without the `extern const struct ucddl_msg` of the tables. To build either one from the same header, `--header`
+writes no `.h` and the `.c` includes that of the tables, made with the same CDDL, options, `-I` and `--names`. Not with `print=`, whose
+functions are only in the header of `--direct`:
+
+```cmake
+ucddl_generate(proto.cddl proto.options abc proto-msg)
+ucddl_generate(proto.cddl proto.options abc proto-direct --direct --header proto-msg)	# proto-direct.c includes proto-msg.h
+```
 
 With `--no-enc-limits` too, the encoder does not check the limits of the values (ranges, lengths of strings, values of an enum, masks):
 the caller gives valid ones, and a wrong one is sent as it is. The counts of the lists and of the typed arrays are still checked, as they keep
@@ -195,7 +210,7 @@ On Cortex-M0+, `-Os`, `--gc-sections` and newlib-nano, `examples/m0plus-size` (3
 | CDDL | C |
 |---|---|
 | map whose keys are named constants, 0 to 255 | structure. The C name is the one of the constant without its prefix (`conf-inputs`: `inputs`). If two of the map are then the same (`a-label`, `b-label`), all keep their whole name |
-| `&(name: 1) => x` | same, the C name is `name`: it is the constant `name = 1`, or `rule-name` if another rule has this name |
+| `&(name: 1) => x` | same, the field is `name`, without removing a prefix: C name `name`, options `rule.name`. Its constant is `name = 1`, or `rule-name` if another rule has this name or another value |
 | `0 => x`, `0: x` | same, the C name is `k0` |
 | `name: x`, `"a b" => x`, `-1 => x`, `300 => x`, or constants with these values | same, with larger handlers for this map. The C names are `name`, `a_b`, `k_1`, `k300`, and the options use `name`, `a-b`, `k_1`, `k300`. In a map, `name: x` is always the text `"name"`, also if there is a constant `name` |
 | array, optional items at the end | structure. Optional items are by position: one can only be there if those before it are. An item without a name has the one of its rule, if there is only one, otherwise `v` and its index: `v0` |
@@ -349,7 +364,7 @@ them, before that of its group. `event-v1.name` in the file is for one, and `eve
 | `json=name` | field, value of an enum | Name in the JSON |
 | `div=100` | rule, field | The JSON has the value divided by this power of 10, 10^19 at most |
 | `print=json` | root | With `--direct`: printers of the structure, any of `json`, `line`, `yaml`, `edn` (Direct code) |
-| `secret` | rule, field | `"***"` in the JSON. The fields of an array with repeated items, or with optional ones before others, have no names there: the whole array is then `"***"`. Same for a root without names, for example `bstr .cbor x`: give its `_names` to `ucddl_print_json()`, NULL hides nothing |
+| `secret` | rule, field | `"***"` in the JSON. The fields of an array with repeated items, or with optional ones before others, have no names there: the whole array is then `"***"`. Except for items at fixed places then a list, `[a: x, 1* y]`: only what is secret in them is `"***"`. Same for a root without names, for example `bstr .cbor x`: give its `_names` to `ucddl_print_json()`, NULL hides nothing |
 
 **Typed arrays** are for many numbers of the same size: 100 values above 255 take 204 bytes instead of 302. Below 24, a list is as small. The compiler knows
 their names, but other tools need the definition in the CDDL: `ta-uint16le = #6.69(bstr)`. The JSON has the bytes in hexadecimal. `float16` and
@@ -397,8 +412,8 @@ cmake -B build-m0 -DCMAKE_TOOLCHAIN_FILE=arm-none-eabi.cmake examples/m0plus-siz
 ## Tests
 
 ```
-pip install cbor2 zcbor==0.9.3 pytest
-pytest tests
+pip install cbor2 zcbor==0.9.3 pytest pytest-xdist
+pytest -n auto tests      # on all cores
 ```
 
 Also needs CMake and a C compiler for the PC. It runs everything, with `cbor2` and `zcbor` as other implementations. `msg.cddl` has each construct. `test_cose.py` uses the CDDL of RFC 9052
