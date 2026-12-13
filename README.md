@@ -359,6 +359,7 @@ them, before that of its group. `event-v1.name` in the file is for one, and `eve
 | `cstr` | `tstr` | `const char *`, NULL if absent. Encoder only |
 | `ptr` | structure | Pointer to it, NULL if absent. The decoder puts it in the memory of `ucbor_dec_mem()`: smaller than the structure itself if it is rarely there |
 | `append` | optional `[* rule]` of a map | Not in the structure: the encoder adds the items one by one, after the rest of the map, until the buffer is full (List item by item). The map and the rule of the items are `root=enc`. 8 lists per map at most |
+| `stream` | `[* rule]` | Not in the structure: a `struct ucddl_view`, and the decoder reads the items one by one with the generated `_dec_begin()`, `_next()` and `_dec_end()` (List item by item). The map and the rule of the items are `root`, or `root=dec`. 8 lists per rule at most |
 | `limits` | rule | A `#define` for each limit that the CDDL gives to its fields: `ABC_RADIO_RSSI_MIN` and `_MAX` for a range narrower than the C type, `_SIZE`, or `_SIZE_MIN` and `_SIZE_MAX` for a string |
 | `soft` | optional structure in a map | A value that the decoder refuses does not refuse the message: the structure is as absent, and its `has_` flag, a `uint8_t`, is `UCDDL_REFUSED`. Decoder only, not in an optional group nor in a list |
 | `json=name` | field, value of an enum | Name in the JSON |
@@ -389,6 +390,29 @@ The key and the list are written with the first item: without any, the entry is 
 has an `_add()` for each: the items of a list come together, and the first item of another list closes it, so that `_add()` of a list
 with items before is then false. The head of the list has 2
 bytes until `_enc_end()`: an item that would end exactly at the end of the buffer is not added.
+
+**List item by item, for the decoder**: with `stream` on `req.rows`, the structure has no C array for the list: a `struct ucddl_view`, and
+no `max=` is needed. The items are read one at a time, in the same structure:
+
+```c
+struct abc_row    row;
+struct ucddl_iter it;                             // one for each list with stream, in the order of the CDDL
+
+if (!abc_req_dec_begin(&dec, &req, &it) || !ucbor_dec_done(&dec))
+	...                                           // refused, or a number of items out of the CDDL
+while (abc_req_rows_next(&dec, &it, &row))       // false: no more items, or one refused, as the others are then
+	handle(&row);
+if (!abc_req_dec_end(&dec, &it))                 // false: items left, or a refused one
+	...
+```
+
+- The counts of the CDDL are checked (`[+ item]` cannot be empty), the items as they are with a C array: the same limits, the same refusal.
+  There is no maximum: as many items as the message has.
+- `_dec_end()` is false if a list is not read entirely: a program that stops before the end refuses the message.
+- With `ucbor_dec_init_indef()`, the list can be of an indefinite length.
+- The map and the rule of the items are `root`, or `root=dec`. 8 lists per rule at most. Not with `raw`, `max=` nor `append`: the one is for
+  the decoder, the other for the encoder.
+- The whole message is still in memory: it saves RAM, not the buffer of the decoder.
 
 ## Examples
 
@@ -423,6 +447,7 @@ files, with valid and wrong messages, also recursive. `SEED=7 COUNT=1000 pytest 
 `test_direct.py`: `--direct` against the tables, both in one program, on random CDDL, on the CDDL of `tests/` and of `test_random.py`, with definite
 and indefinite lengths: same result, same structure, same bytes.
 `test_append.py`: options `append` and `limits`, with the tables and `--direct`, for every size of buffer.
+`test_stream.py`: option `stream`, against the same CDDL with `max=`, with the tables and `--direct`.
 
 ## Licence
 

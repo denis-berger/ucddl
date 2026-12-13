@@ -203,3 +203,48 @@ bool   ucddl_list_begin(struct ucddl_list *l, size_t map, bool ok);
 bool   ucddl_list_add(struct ucbor_enc *e, struct ucddl_list *l, uint8_t list, const uint8_t *key, size_t len);
 bool   ucddl_list_added(struct ucbor_enc *e, struct ucddl_list *l, bool ok);
 bool   ucddl_list_end(struct ucbor_enc *e, struct ucddl_list *l);
+
+// -----------------------------------------------------------------------------
+// List decoded item by item (option stream): the decoder leaves it in the structure as a view, and the generated _next() reads its
+// items from there, one structure for all of them. For the generated _dec_begin(), _next() and _dec_end()
+
+struct ucddl_iter {
+	const uint8_t *p;		// next item of the list
+	const uint8_t *end;		// end of the list, before its break
+	size_t         left;	// items not read
+};
+
+// it on the list in view, which can be absent. From min to max items, as in the CDDL: otherwise error. d: the decoder of the
+// message, after it was read
+bool ucddl_iter_open(struct ucddl_iter *it, struct ucbor_dec *d, const struct ucddl_view *view, size_t min, size_t max);
+
+// true: there is an item, to read with sub: a decoder on this item alone. Then ucddl_iter_dec()
+static inline bool ucddl_iter_next(struct ucbor_dec *d, struct ucddl_iter *it, struct ucbor_dec *sub)
+{
+	if (it->left == 0)
+		return false;
+
+	it->left--;
+
+	*sub      = *d;
+	sub->p    = it->p;
+	sub->end  = it->end;
+	sub->open = 0;
+
+	return true;
+}
+
+// ok: the item was decoded by sub, otherwise d fails. The structures behind pointers that it took are kept
+static inline bool ucddl_iter_dec(struct ucbor_dec *d, struct ucddl_iter *it, const struct ucbor_dec *sub, bool ok)
+{
+	it->p  = sub->p;
+	d->mem = sub->mem;
+
+	if (!ok)
+		ucbor_dec_fail(d);
+
+	return ok;
+}
+
+// true: the n lists, one iterator each from it, are read entirely, and the message has no error
+bool ucddl_iter_end(struct ucbor_dec *d, const struct ucddl_iter *it, uint8_t n);

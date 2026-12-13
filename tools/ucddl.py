@@ -33,12 +33,12 @@ MAJORS = {"0": "uint", "1": "-2147483648..-1", "2": "bytes", "3": "text", "7.20"
           "7.25": "float16", "7.26": "float32", "7.27": "float64"}
 SYNTAX = "regexp", "pcre", "abnf", "abnfb"       # not checked
 LINE = "// " + "-" * 77
-FLAGS = {"root", "strict", "use", "raw", "skip", "inline", "cstr", "ptr", "secret", "soft", "append", "limits"}
+FLAGS = {"root", "strict", "use", "raw", "skip", "inline", "cstr", "ptr", "secret", "soft", "append", "stream", "limits"}
 VALUES = {"root", "bits", "name", "max", "type", "default", "json", "div", "print"}
 OF_RULE = {"root", "strict", "name", "type", "div", "secret", "print", "limits"}
 OF_ROOT = OF_RULE | {"raw", "inline", "cstr", "ptr", "bits", "max"}     # if it is not a structure
 OF_JSON = {"json", "div", "secret"}
-STORAGE = {"use", "raw", "skip", "inline", "cstr", "ptr", "bits", "append"}    # one of them in the file replaces that of the CDDL
+STORAGE = {"use", "raw", "skip", "inline", "cstr", "ptr", "bits", "append", "stream"}    # one of them in the file replaces that of the CDDL
 TYPES = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64"}
 RULE = r"([\w$@-]+)\s*(?:<[^>]*>\s*)?/{0,2}=(?!>)"
 CBOR_TYPES = {"UINT": "UCBOR_UINT", "MASK": "UCBOR_UINT", "BSTR": "UCBOR_BSTR", "BYTES": "UCBOR_BSTR", "TSTR": "UCBOR_TSTR",
@@ -1364,6 +1364,7 @@ class Compiler:
         self.warned = set()
         self.kinds, self.forms = [], []      # handlers, in the order of the tables
         self.appends = {}            # rule: {place: (C name, encoded key, rule of the items)} of its lists with append, in order
+        self.streams = {}            # rule: {place: (C name, rule of the items, minimum, maximum)} of its lists with stream, in order
 
     # ---- Input ----
 
@@ -1489,7 +1490,7 @@ class Compiler:
         if new.keys() & (STORAGE | {"max"}):
             for o in STORAGE:
                 old.pop(o, None)
-        if new.keys() & {"raw", "skip", "bits"}:
+        if new.keys() & {"raw", "skip", "bits", "stream"}:
             for o in ("max", "type"):
                 old.pop(o, None)
         old.update(new)
@@ -1923,8 +1924,16 @@ class Compiler:
             return None
         if "limits" in opts and where not in self.rules:
             stop(where, "limits: for a rule")
+        streamed = None
         if "bits" in opts:
             kind = self.bits_kind(where, type_, int(opts["bits"][1:]))
+        elif "stream" in opts:
+            if "raw" in opts:
+                stop(where, "stream: not with raw")
+            if "max" in opts:
+                stop(where, "stream: no max=, the list is not in the structure")
+            streamed = self.stream_list(where, type_)
+            kind = Kind("RAW", comment="the list itself, for {next}_next()")
         else:
             kind = Kind("RAW") if "raw" in opts else self.kind(where, type_)
         if kind.kind not in ("RAW", "BITS"):
@@ -1976,6 +1985,12 @@ class Compiler:
         c = opts.get("name") or c
         if c in KEYWORDS or not re.fullmatch(r"[A-Za-z_]\w*", c):
             stop(where, f"{c} cannot be a C name: use name=")
+        if streamed:
+            # By place: the rules can be parsed twice, see cut()
+            lists = self.streams.setdefault(where.partition(".")[0], {})
+            lists[where] = (c, *streamed)
+            if len(lists) > 8:
+                stop(where, "stream: 8 lists of a rule at most")
         return Field(c, key, kind, optional, default, where)
 
     def group_choice(self, name):
@@ -2456,6 +2471,8 @@ class Compiler:
                 late = True
             before, absent = (group, optional), absent or optional or bool(group)
             if type_ is not None and "append" in self.option(where):
+                if "stream" in self.option(where):
+                    stop(where, "stream: not with append, which is for the encoder only")
                 self.append_list(rule, where, c, key, type_, is_map and optional and not group and not guard)
                 continue
             if type_ is None:
@@ -2512,12 +2529,19 @@ class Compiler:
             return "GROUP" if hasattr(node, "bare") else "SEQ", result
         return "OPEN" if others else "KEYS" if keys else "MAP" if is_map else "TAIL" if result and result[-1].tail else "ARRAY", result
 
-    def append_list(self, rule, where, c, key, type_, can):
-        """List that the encoder adds item by item, after the rest of the map: not in the structure."""
-        t = self.single(type_)
+    @staticmethod
+    def list_rule(type_):
+        """(type of the item, occurrence) of [* x], else (None, None)."""
+        t = single(type_)
         entries = t.groupChoices[0].groupEntries if isinstance(t, ast.Array) and len(t.groupChoices) == 1 else []
         e = entries[0] if len(entries) == 1 else None
-        item = self.single(e.type) if e and not e.key and self.occurrence(e.occurrence) in ("*", "+", "0*", "1*") else None
+        if e and not e.key and occurrence(e.occurrence) in ("*", "+", "0*", "1*"):
+            return single(e.type), e.occurrence
+        return None, None
+
+    def append_list(self, rule, where, c, key, type_, can):
+        """List that the encoder adds item by item, after the rest of the map: not in the structure."""
+        item, _ = self.list_rule(type_)
         if not can:
             stop(where, "append: only for an optional entry of a map, outside of an optional group")
         if not isinstance(item, ast.Typename) or item.name not in self.rules:
@@ -2527,6 +2551,13 @@ class Compiler:
         lists[where] = self.option(where).get("name") or c_name(c), key, item.name
         if len(lists) > 8:
             stop(where, "append: 8 lists of a map at most")
+
+    def stream_list(self, where, type_):
+        """List that the decoder reads item by item: not in the structure, as a view. (rule of the items, minimum, maximum) of the CDDL."""
+        item, o = self.list_rule(type_)
+        if not isinstance(item, ast.Typename) or item.name not in self.rules:
+            stop(where, "stream: only for a list of a rule, [* rule]")
+        return item.name, o.n, "SIZE_MAX" if o.m == math.inf else o.m
 
     @staticmethod
     def check_sequence(rule, node, skipped):
@@ -2570,7 +2601,7 @@ class Compiler:
                 return f"struct {self.struct(k.rule)} {f.name};"
             case "PTR" | "SELECT":
                 return f"const struct {self.struct(k.rule)} *{f.name};"
-        return f"struct ucddl_view {f.name};"
+        return f"struct ucddl_view {f.name};" + (f"\t\t// {k.comment.format(next=f'{struct}_{f.name}')}" if k.comment else "")
 
     def limits(self, f, struct):
         """Flags, index in the pool."""
@@ -2975,6 +3006,38 @@ class Compiler:
                       f"\treturn ucddl_list_add(e, l, {n}, key, sizeof(key)) && ucddl_list_added(e, l, {enc(i, 'item')});", "}", ""]
             self.done[rule][0][-1:-1] = [*h, f"{end};"]
             c += [end, "{", "\treturn ucddl_list_end(e, l);", "}", ""]
+        return c
+
+    def stream_code(self, direct):
+        """_dec_begin(), _next() and _dec_end() of the lists with stream. In the .h of the root, returns the C."""
+        c = []
+        whole = (lambda x: f"{x}_dec(d, s)") if direct else (lambda x: f"ucddl_dec(d, &{x}_msg, s)")
+        one = (lambda x: f"{x}_dec(&sub, item)") if direct else (lambda x: f"ucddl_dec(&sub, &{x}_msg, item)")
+        for rule, lists in self.streams.items():
+            s = self.struct(rule)
+            # The map and the rule of the items must be roots of the decoder, which has a function for each
+            for r in [rule, *(item for _, item, _, _ in lists.values())]:
+                if self.option(r).get("root") not in ("", "dec"):
+                    stop(rule, f"stream: {r} must be a root, or a root=dec")
+            begin = f"bool {s}_dec_begin(struct ucbor_dec *d, struct {s} *s, struct ucddl_iter *it)"
+            end = f"bool {s}_dec_end(struct ucbor_dec *d, struct ucddl_iter *it)"
+            h = ["", "// List item by item: _dec_begin(), _next() until false, then _dec_end()"
+                 + (". One iterator for each list, from it" if len(lists) > 1 else ""), ""]
+            h += sorted({f"struct {self.struct(item)};" for _, item, _, _ in lists.values()})
+            h.append(f"{begin};")
+            # An iterator for each list, by its place: the first one is it[0]
+            opened = [f"\t\t&& (ucddl_iter_open(&it[{n}], d, &s->{name}, {least}, {most}), ucbor_dec_ok(d))"
+                      for n, (name, _, least, most) in enumerate(lists.values())]
+            c += [begin, "{", f"\treturn {whole(s)}", *(line + ";" * (n == len(opened) - 1) for n, line in enumerate(opened)), "}", ""]
+            for name, item, _, _ in lists.values():
+                i = self.struct(item)
+                nxt = f"bool {s}_{name}_next(struct ucbor_dec *d, struct ucddl_iter *it, struct {i} *item)"
+                h.append(f"{nxt};")
+                c += [nxt, "{", "\tstruct ucbor_dec sub;", "",
+                      f"\treturn ucddl_iter_next(d, it, &sub) && ucddl_iter_dec(d, it, &sub, {one(i)});", "}", ""]
+            h.append(f"{end};")
+            c += [end, "{", f"\treturn ucddl_iter_end(d, it, {len(lists)});", "}", ""]
+            self.done[rule][0][-1:-1] = h
         return c
 
     # ---- Direct code: ucbor calls instead of tables (--direct) ----
@@ -5479,6 +5542,7 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
                         at += 1
                         c += [head, "{", f"\treturn ucddl_{way}({x}, &{s}_msg, s);", "}", ""]
         c += self.append_code(direct)
+        c += self.stream_code(direct)
         return self.finish(h, c, includes, names)
 
     def tables_code(self, roots, ways):
