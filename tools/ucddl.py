@@ -6017,8 +6017,30 @@ def diff_text(result, old, new):
     return "\n".join(lines), sum(len(bad) for _, bad, _, _ in result)
 
 
+def cmake_dir():
+    """The folder of ucddl-config.cmake: the repository, or the copy of it in the Python package."""
+    here = Path(__file__).resolve().parent.parent
+    if (here / "ucddl-config.cmake").is_file():
+        return here
+    import importlib.util
+    spec = importlib.util.find_spec("ucddl_c")
+    if spec is None or not spec.submodule_search_locations:
+        stop("--cmake-dir", "the CMake package is not installed: pip install ucddl, or use the repository")
+    return Path(list(spec.submodule_search_locations)[0])
+
+
+class CMakeDir(argparse.Action):
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(cmake_dir())
+        parser.exit()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--cmake-dir", action=CMakeDir, help="print the folder of ucddl-config.cmake, for find_package(ucddl PATHS ...), and stop")
     p.add_argument("cddl", type=Path)
     p.add_argument("options", help="options file, - for none")
     p.add_argument("prefix")

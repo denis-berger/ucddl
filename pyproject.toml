@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ucddl"
+version = "0.1.0"
+description = "CDDL (RFC 8610) to C structures and tables, encoded and decoded as CBOR by a small library for microcontrollers"
+readme = "README.md"
+license = { text = "Zlib" }
+requires-python = ">=3.10"
+# The same as tools/cddlparser, which the compiler uses when it is run from the repository
+dependencies = ["cddlparser==0.6.0"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C",
+    "License :: OSI Approved :: zlib/libpng License",
+    "Topic :: Software Development :: Code Generators",
+    "Topic :: Software Development :: Embedded Systems",
+]
+
+[project.scripts]
+ucddl = "ucddl:main"
+
+# The command, and ucddl_c: a copy of what CMake needs from the repository, with the same layout. CMake runs that copy of ucddl.py,
+# with its own copy of cddlparser, so any Python 3.10 works for the build, not only the one of the package.
+[tool.setuptools]
+py-modules = ["ucddl"]
+packages = ["ucddl_c", "ucddl_c.src", "ucddl_c.tools", "ucddl_c.tools.cddlparser"]
+include-package-data = false
+
+[tool.setuptools.package-dir]
+"" = "tools"
+"ucddl_c" = "."
+"ucddl_c.src" = "src"
+"ucddl_c.tools" = "tools"
+"ucddl_c.tools.cddlparser" = "tools/cddlparser"
+
+[tool.setuptools.package-data]
+"ucddl_c" = ["CMakeLists.txt", "ucddl-config.cmake", "LICENSE"]
+"ucddl_c.src" = ["*.c", "*.h"]
+"ucddl_c.tools" = ["ucddl.cmake", "ucddl.py"]
+"ucddl_c.tools.cddlparser" = ["*.py", "py.typed", "LICENSE"]

@@ -12,6 +12,7 @@ The compiler generates C for now, the tables and the matching structures. Other 
 | `tools/ucddl.py` | The compiler: CDDL to C. Only needs Python 3.10 or later |
 | `tools/cddlparser` | Copy of [cddlparser](https://github.com/tidoust/cddlparser) 0.6.0, not modified |
 | `tools/ucddl.cmake` | Generates the C files when the CDDL, the options or `ucddl.py` changed. Without Python, stops the build if they are older |
+| `ucddl-config.cmake`, `pyproject.toml` | CMake package (`find_package(ucddl)`, target `ucddl::ucddl`) and Python package (`ucddl` command, with the C library) |
 | `examples` | From a first message to COSE, SenML and EDHOC, recursive rules, streams, protected messages, and the size on Cortex-M0+ |
 
 **What the CDDL does not use is not linked**: the generated tables refer to one handler for each kind of field. This needs `-ffunction-sections -fdata-sections` and `--gc-sections`. 
@@ -24,14 +25,34 @@ ucddl.py proto.cddl proto.options abc -o proto-msg            # proto-msg.h and 
 ucddl.py proto.cddl proto.options abc -o proto-msg --names    # also the names for the JSON
 ```
 
+In a CMake project, as a submodule:
+
 ```cmake
 add_subdirectory(ucddl)
-target_link_libraries(app ucddl)
+target_link_libraries(app ucddl)              # or ucddl::ucddl
 
 include(ucddl/tools/ucddl.cmake)
 ucddl_generate(proto.cddl proto.options abc proto-msg --names)
 add_executable(app main.c proto-msg.c)
 ```
+
+Or as a Python package, without the repository: `pip install path/to/ucddl`, or `pip install git+<url of this repository>`. It has a
+`ucddl` command, which is `ucddl.py`, and the C library with the same version as the compiler. `ucddl --cmake-dir` prints the folder of
+its CMake package:
+
+```cmake
+execute_process(COMMAND ucddl --cmake-dir OUTPUT_VARIABLE UCDDL_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
+find_package(ucddl CONFIG REQUIRED PATHS ${UCDDL_DIR} NO_DEFAULT_PATH)
+
+ucddl_generate(proto.cddl proto.options abc proto-msg --names)
+add_executable(app main.c proto-msg.c)
+target_link_libraries(app ucddl::ucddl)
+```
+
+The same `find_package()` also works on a submodule: `PATHS ucddl`. Both ways give the same target, `ucddl::ucddl`, and the same
+`ucddl_generate()` and `ucddl_check()`. The package carries a copy of `tools/` for CMake, so that the build runs with any Python 3.10 or
+later, not only the one where the package is installed. The `ucddl` command needs `cddlparser==0.6.0` from PyPI, the same as
+`tools/cddlparser`.
 
 `ucddl_generate()` writes the files next to the CDDL, so they can be kept in git: the same input gives the same bytes. Without Python 3.10, it only
 checks them as `ucddl_check(proto.cddl proto.options proto-msg.h)` does: their `// sha256` line must match the CDDL, the options and the `FORMAT` of `ucddl.py`.
@@ -489,6 +510,8 @@ and indefinite lengths: same result, same structure, same bytes.
 `test_append.py`: options `append` and `limits`, with the tables and `--direct`, for every size of buffer.
 `test_stream.py`: option `stream`, against the same CDDL with `max=`, with the tables and `--direct`.
 `test_diff.py`: `--diff`, one change of the CDDL or of the options at a time.
+`test_package.py`: the Python package and its CMake package, a project built with it, with `find_package()` on the repository, and as a
+submodule.
 
 ## Licence
 
