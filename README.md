@@ -446,11 +446,13 @@ messages of the new version, read by a decoder of the other one: 2 problems
 
 - A problem: a wider range, a longer string, another type, a value added to an enum, a tag added or removed, `null` no longer taken, a
   field or item that the decoder needs and the message can be without, an alternative of a choice that the decoder does not have, a larger
-  `max=` (or `stream` against `max=`).
-- Without effect: an optional field added or removed, an unknown key, which is skipped.
-- The options count, as they are the limits of the decoder: `max=`, `type=`, `stream`, `raw`.
-- Not compared, and said so: `raw` in the messages, the entries of a map without a field, items of an array that are optional or repeated
-  before others. Rules are found by their name: a rule that was renamed is a root in one version only.
+  `max=` (or `stream` against `max=`), an item added in the middle of an array with optional items before others.
+- Without effect: an optional field or item at the end added or removed, an unknown key, which is skipped.
+- The options count, as they are the limits of the decoder: `max=`, `type=`, `stream`, `raw`, `skip`.
+- Optional or repeated items before others are compared by their name: the decoder takes an item if it fits, and its compiler made sure that
+  the next one does not. The entries of a map without a field, by the place of their list.
+- Not compared, and said so: `raw` in the messages, items in another order. Rules are found by their name: a rule that was renamed is a
+  root in one version only.
 
 ## Examples
 

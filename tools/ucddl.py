@@ -5857,12 +5857,10 @@ class Diff:
 
     def maps(self, pr, cr):
         def fields(compiler, rule):
-            all_ = compiler.parsed[rule][1]
-            if any(f.more for f in all_):
-                self.unknown.append(f"{rule}: the entries of the map that have no field: not compared")
             # The encoded key, whoever writes it: a number or a text
-            return {(f.data or head(0, int(f.key))): f for f in all_ if not f.more}
+            return {(f.data or head(0, int(f.key))): f for f in compiler.parsed[rule][1] if not f.more}
 
+        self.others(pr, cr)
         p, c = fields(self.p, pr), fields(self.c, cr)
         for key, f in c.items():
             g = p.get(key)
@@ -5882,6 +5880,22 @@ class Diff:
             if key not in c:
                 self.notes.append(f"{g.where}: only in the messages: skipped by the decoder")
 
+    def others(self, pr, cr):
+        """The lists of the entries that have no field, by their place: their keys, values and counts."""
+        p = [f for f in self.p.parsed[pr][1] if f.more]
+        c = [f for f in self.c.parsed[cr][1] if f.more]
+        if not p:
+            for f in c:
+                self.notes.append(f"{f.where}: the decoder can do without these entries, the messages do not have them")
+        elif not c:
+            for g in p:
+                self.notes.append(f"{g.where}: only in the messages: these entries are skipped by the decoder")
+        elif len(p) == len(c):
+            for g, f in zip(p, c):
+                self.kinds(g, f, g.where)
+        else:
+            self.unknown.append(f"{pr}: {len(p)} lists of other entries in the messages, {len(c)} for the decoder: not compared")
+
     def items(self, pr, cr, where):
         """The items of an array, or of a sequence, by their place, as long as each one is always one item."""
         pform, pfields = self.p.parsed[pr]
@@ -5891,6 +5905,9 @@ class Diff:
             return not f.repeat and not f.tail and compiler.width_kind(f.kind) is not None
 
         n = 0
+        # With optional or repeated items before others, the place of an item is not known: by name from the first one
+        if pform in ("GROUP", "SEQ") or cform in ("GROUP", "SEQ"):
+            return self.named(pfields, cfields, cform, where, 0)
         while n < len(pfields) and n < len(cfields) and plain(self.p, pfields[n]) and plain(self.c, cfields[n]):
             g, f = pfields[n], cfields[n]
             if f.open:
@@ -5905,32 +5922,42 @@ class Diff:
         rest_p, rest_c = pfields[n:], cfields[n:]
         if not rest_p and not rest_c:
             return
-        shape = (lambda f: (f.optional, f.group, f.guard, f.tail, f.kind.bare, f.kind.kind, f.kind.low, f.kind.high, f.kind.wraps))
-        if len(rest_p) == len(rest_c) and all(shape(g) == shape(f) for g, f in zip(rest_p, rest_c)):
-            # The same items from there: what is inside them can still be different
-            for g, f in zip(rest_p, rest_c):
-                if g.is_list:
-                    for a, b in zip(g.kind.items, f.kind.items):
-                        self.kinds(a, b, f"{g.where}.{a.name}")
-                else:
-                    self.kinds(g, f, g.where)
-            return
         if len(rest_p) == len(rest_c) == 1 and rest_p[0].tail and rest_c[0].tail and rest_p[0].kind.kind == rest_c[0].kind.kind == "LIST":
             # The list at the end of an array, without its header
             p, c = rest_p[0].kind, rest_c[0].kind
             if (p.low or 0) < (c.low or 0) or (p.high or math.inf) > (c.high or math.inf):
                 self.problem(rest_p[0].where, p, c)
-            self.kinds(p.items[0], c.items[0], f"{rest_p[0].where}.value")
-        elif rest_c and not rest_p:
-            needed = [f for f in rest_c if not f.open and not (f.kind.kind in ("LIST", "PAIRS") and not (f.kind.low or 0))]
-            if needed:
-                self.bad.append(f"{needed[0].where}: the decoder needs this item, the message can be without it")
-        elif rest_p and not rest_c:
-            if cform in ("GROUP", "SEQ"):
-                # Nothing after the items of a sequence: what is left is refused
-                self.bad.append(f"{rest_p[0].where}: the message can have an item after the last one of the decoder")
-        else:
-            self.unknown.append(f"{where}: the items from {n + 1}: not compared")
+            return self.kinds(p.items[0], c.items[0], f"{rest_p[0].where}.value")
+        self.named(rest_p, rest_c, cform, where, n)
+
+    def named(self, rest_p, rest_c, cform, where, n):
+        """Optional or repeated items before others, by their name. The decoder takes an item if it fits, and its compiler made sure
+        that the item after it does not: a value of the messages that its own field takes is then never taken by another one."""
+        pm, cm = {g.name: g for g in rest_p}, {f.name: f for f in rest_c}
+        common = [g.name for g in rest_p if g.name in cm]
+        if len(pm) < len(rest_p) or len(cm) < len(rest_c) or common != [f.name for f in rest_c if f.name in pm]:
+            return self.unknown.append(f"{where}: the items from {n + 1}, in another order: not compared")
+        # A list or a repeated item without a minimum can be empty: as an optional one
+        empty = (lambda f: f.open or f.is_list and not (f.kind.low or 0))
+        for f in rest_c:
+            g = pm.get(f.name)
+            if g is None:
+                if empty(f):
+                    self.notes.append(f"{f.where}: the decoder can do without this item, the messages do not have it")
+                else:
+                    self.bad.append(f"{f.where}: the decoder needs this item, the message can be without it")
+            elif empty(g) and not empty(f):
+                self.bad.append(f"{g.where}: the decoder needs this item, the message can be without it")
+            else:
+                self.kinds(g, f, g.where)
+        last = max((i for i, g in enumerate(rest_p) if g.name in cm), default=-1)
+        for i, g in enumerate(rest_p):
+            if g.name in cm:
+                continue
+            if i > last and cform in ("ARRAY", "TAIL"):
+                self.notes.append(f"{g.where}: only in the messages: an item after the others, skipped by the decoder")
+            else:
+                self.bad.append(f"{g.where}: an item that the decoder does not have")
 
     def choices(self, pr, cr):
         """Each value of the producer must be one that the decoder takes: one of its choices, or its only one."""

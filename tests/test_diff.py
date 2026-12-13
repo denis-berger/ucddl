@@ -36,6 +36,12 @@ arr = [a: uint, ? b: bool, ? c: tstr]
 log = [n: uint, * item]
 
 v = uint / tstr
+
+seq = [? a: tstr, b: uint]
+
+rep = [* r: uint, s: tstr]
+
+open = { 0 => uint, * tstr => uint }
 """
 
 OPTIONS = """
@@ -46,6 +52,11 @@ arr      root
 log      root
 log.item max=8
 v        root
+seq      root
+rep      root
+rep.r    max=4
+open     root
+open.tstr max=4
 """
 
 NEW = "messages of the new version, read by a decoder of the other one"
@@ -126,8 +137,32 @@ CASES = [
      [], ["arr.c: the decoder needs this item, the message can be without it"]),
     ("an array: the first item optional", lambda: changed("arr = [a: uint, ? b: bool, ? c: tstr]", "arr = [? a: uint, b: bool, ? c: tstr]"),
      ["arr.a: the decoder needs this item, the message can be without it"], ["arr.b: the decoder needs this item, the message can be without it"]),
-    ("an array: an optional item added", lambda: changed("? c: tstr]", "? c: tstr, ? d: bool]"), [], []),
-    ("an array: an optional item removed", lambda: changed(", ? c: tstr]", "]"), [], []),
+    ("an array: an optional item added", lambda: changed("? c: tstr]", "? c: tstr, ? d: bool]"),
+     [SKIPPED, "arr.d: only in the messages: an item after the others, skipped by the decoder"],
+     [SKIPPED, "arr.d: the decoder can do without this item, the messages do not have it"]),
+    ("an array: an optional item removed", lambda: changed(", ? c: tstr]", "]"),
+     [SKIPPED, "arr.c: the decoder can do without this item, the messages do not have it"],
+     [SKIPPED, "arr.c: only in the messages: an item after the others, skipped by the decoder"]),
+    # Optional or repeated items before others: by their name
+    ("before others: same", lambda: changed("seq = [? a: tstr, b: uint]", "seq = [? a: tstr, b: uint]"), [], []),
+    ("before others: a text shorter", lambda: changed("seq = [? a: tstr, b: uint]", "seq = [? a: tstr .size (0..64), b: uint]"),
+     [], ["seq.a: tstr in the messages, tstr of 0..64 bytes for the decoder"]),
+    ("before others: a range narrower", lambda: changed("? a: tstr, b: uint]", "? a: tstr, b: uint .size 2]"),
+     [], ["seq.b: uint in the messages, uint 0..65535 for the decoder"]),
+    ("before others: an optional item added", lambda: changed("seq = [? a: tstr, b: uint]", "seq = [? a: tstr, ? z: bool, b: uint]"),
+     ["seq.z: an item that the decoder does not have"], [SKIPPED, "seq.z: the decoder can do without this item, the messages do not have it"]),
+    ("before others: the item required", lambda: changed("seq = [? a: tstr, b: uint]", "seq = [a: tstr, ? b: uint]"),
+     ["seq.b: the decoder needs this item, the message can be without it"], ["seq.a: the decoder needs this item, the message can be without it"]),
+    ("before others: repeated, more", lambda: diff(new_options=OPTIONS.replace("rep.r    max=4", "rep.r    max=9")),
+     ["rep.r: [uint] with 0..9 items in the messages, [uint] with 0..4 items for the decoder"], []),
+    ("before others: in another order", lambda: changed("seq = [? a: tstr, b: uint]", "seq = [b: uint, ? a: tstr]"),
+     ["not compared:", "seq: the items from 1, in another order: not compared"], ["not compared:", "seq: the items from 1, in another order: not compared"]),
+    # The other entries of a map
+    ("other entries: more", lambda: diff(new_options=OPTIONS.replace("open.tstr max=4", "open.tstr max=8")),
+     ["open.tstr: { tstr / uint } with 0..8 entries in the messages, { tstr / uint } with 0..4 entries for the decoder"], []),
+    ("other entries: skipped", lambda: diff(new_options=OPTIONS.replace("open.tstr max=4", "open.tstr skip")),
+     [SKIPPED, "open.tstr: the decoder can do without these entries, the messages do not have them"],
+     [SKIPPED, "open.tstr: only in the messages: these entries are skipped by the decoder"]),
     ("the list at the end of an array: max= larger", lambda: diff(new_options=OPTIONS.replace("log.item max=8", "log.item max=20")),
      ["log.item: [an array (item)] with 0..20 items in the messages, [an array (item)] with 0..8 items for the decoder"], []),
     ("a choice: an alternative added", lambda: changed("v = uint / tstr", "v = uint / tstr / bool"),
