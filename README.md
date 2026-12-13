@@ -426,6 +426,32 @@ C array (`max=8`) and with `stream`:
 `stream` costs 52 B more flash with the tables and 220 B with `--direct`, where the decoder of the items is a function of its own: the iterator
 is 12 bytes, and 24 more on the stack while an item is read. The structure is 86 B smaller, whatever the number of items.
 
+## Another version of the CDDL
+
+```
+ucddl.py new.cddl new.options abc --diff old.cddl --diff-options old.options
+```
+
+Writes no C. For each root of both versions, in both directions: may a decoder of one version refuse what the encoder of the other
+writes? Status 1 if so. Devices in the field keep the old version, so both directions count: the new messages read by old devices,
+and the old ones read by new devices.
+
+```
+messages of the new version, read by a decoder of the other one: 2 problems
+  reading.temp: int -400..1500 in the messages, int -400..1250 for the decoder
+  command.cmd: uint 0..3 in the messages, uint 0..2 for the decoder
+  without effect:
+    reading.pressure: only in the messages: skipped by the decoder
+```
+
+- A problem: a wider range, a longer string, another type, a value added to an enum, a tag added or removed, `null` no longer taken, a
+  field or item that the decoder needs and the message can be without, an alternative of a choice that the decoder does not have, a larger
+  `max=` (or `stream` against `max=`).
+- Without effect: an optional field added or removed, an unknown key, which is skipped.
+- The options count, as they are the limits of the decoder: `max=`, `type=`, `stream`, `raw`.
+- Not compared, and said so: `raw` in the messages, the entries of a map without a field, items of an array that are optional or repeated
+  before others. Rules are found by their name: a rule that was renamed is a root in one version only.
+
 ## Examples
 
 ```
@@ -460,6 +486,7 @@ files, with valid and wrong messages, also recursive. `SEED=7 COUNT=1000 pytest 
 and indefinite lengths: same result, same structure, same bytes.
 `test_append.py`: options `append` and `limits`, with the tables and `--direct`, for every size of buffer.
 `test_stream.py`: option `stream`, against the same CDDL with `max=`, with the tables and `--direct`.
+`test_diff.py`: `--diff`, one change of the CDDL or of the options at a time.
 
 ## Licence
 

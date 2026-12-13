@@ -1511,7 +1511,7 @@ class Compiler:
     single, repeated, occurrence, node = staticmethod(single), staticmethod(repeated), staticmethod(occurrence), staticmethod(Rules.node)
 
     def warn(self, text):
-        if text not in self.warned:
+        if text not in self.warned and not getattr(self, "quiet", False):
             print(f"warning: {text}", file=sys.stderr)
         self.warned.add(text)
 
@@ -5472,11 +5472,21 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
 
     # ---- Output ----
 
-    def generate(self, name, includes=(), names=False, direct=False, enc_limits=True, lean=False, dec_limits=True, header=None):
-        """header: the .c includes header.h, that of the tables, instead of name.h. Its own .h is still returned."""
+    def analyse(self):
+        """The rules of the roots, parsed, with their structures and their tables. Also for --diff, which writes no C."""
+        if not hasattr(self, "d_limits"):
+            self.d_limits, self.d_lean, self.d_dec_limits, self.d_relaxed, self.d_in_soft = True, False, True, False, False
         roots = [r for r in self.rules if "root" in self.option(r)]
         if not roots:
             stop("options", "no root")
+        self.cut(roots)
+        for rule in roots:
+            self.message(rule)
+        self.check_used()
+        return roots, {way: self.reach(r for r in roots if self.option(r)["root"] in ("", way)) for way in ("enc", "dec")}
+
+    def generate(self, name, includes=(), names=False, direct=False, enc_limits=True, lean=False, dec_limits=True, header=None):
+        """header: the .c includes header.h, that of the tables, instead of name.h. Its own .h is still returned."""
         if not (enc_limits and dec_limits and not lean or direct):
             stop("options", "--lean, --no-enc-limits, --no-dec-limits: with --direct only")
         if header and not direct:
@@ -5486,11 +5496,7 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
             if "print" in self.option(rule) and ("root" not in self.option(rule) or not direct):
                 stop(rule, "print: for a root, with --direct")
         self.d_limits, self.d_lean, self.d_dec_limits, self.d_relaxed, self.d_in_soft = enc_limits and not lean, lean, dec_limits, False, False
-        self.cut(roots)
-        for rule in roots:
-            self.message(rule)
-        self.check_used()
-        ways = {way: self.reach(r for r in roots if self.option(r)["root"] in ("", way)) for way in ("enc", "dec")}
+        roots, ways = self.analyse()
         for rule in self.done:
             form, fields = self.parsed[rule]
             for f in fields:
@@ -5601,13 +5607,396 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
             c += [LINE, "", *names_c]
         return "\n".join(h[:-1]) + "\n", "\n".join(c[:-1]) + "\n"
 
+# ---- Another version of the CDDL (--diff) ----
+#
+# The encoder of a version can write anything in the limits of its CDDL, and a decoder refuses what is outside those of its own. So
+# each root is compared in both directions: what a version writes, read by a decoder of the other. A difference is a problem in a
+# direction when that decoder may refuse the message. What is not understood is listed as such, never said to be fine.
+
+MAP_FORMS = ("MAP", "KEYS", "OPEN")
+ITEM_FORMS = ("ARRAY", "TAIL", "GROUP", "SEQ")
+CHOICE_FORMS = ("CHOICE", "FIRST", "SELECT", "INNER", "TAG", "CBOR", "NE")     # the last four: one value, with what is around it
+NUMBERS = ("UINT", "INT", "ENUM", "BOOL", "FLOAT", "HALF", "NUMF", "INT64")
+STRINGS = ("BSTR", "TSTR", "BYTES", "CSTR")
+NAMES = (("UCBOR_UINT", "uint"), ("UCBOR_NINT", "nint"), ("UCBOR_BSTR", "bstr"), ("UCBOR_TSTR", "tstr"), ("UCBOR_ARRAY", "array"),
+         ("UCBOR_MAP", "map"), ("UCBOR_TAG", "tag"), ("UCBOR_BOOL", "bool"), ("UCBOR_NULL", "null"), ("UCBOR_FLOAT", "float"))
+
+
+def limit(low, high):
+    if low == high:
+        return str(low)
+    return f"{low}..{high}" if high != math.inf else f"{low} or more"
+
+
+def types_text(types):
+    return " / ".join(name for t, name in NAMES if t in types) or "nothing"
+
+
+def fixed_text(data):
+    """An encoded item, as in the CDDL."""
+    major, info = data[0] >> 5, data[0] & 31
+    if major == 7:
+        return {0xf4: "false", 0xf5: "true", 0xf6: "null", 0xf7: "undefined"}.get(data[0], data.hex())
+    if major == 6:
+        return f"#{info}(...)"
+    n = info if info < 24 else int.from_bytes(data[1:1 + (1 << info - 24)], "big")
+    if major == 1:
+        return str(-1 - n)
+    if major in (2, 3):
+        body = data[len(data) - n:]
+        try:
+            return f'"{body.decode()}"' if major == 3 and body.decode().isprintable() else body.hex()
+        except UnicodeDecodeError:
+            return body.hex()
+    return str(n)
+
+
+class Diff:
+    """Two versions of the same CDDL. Rules are found by their name: one that was renamed is not compared."""
+
+    def __init__(self, old, new):
+        self.old, self.new = old, new
+
+    def roots(self, compiler):
+        return [r for r in compiler.rules if "root" in compiler.options.get(r, {})]
+
+    def run(self):
+        """(title, problems, not compared, other changes) of each direction."""
+        result = []
+        for producer, consumer, side in ((self.new, self.old, "new"), (self.old, self.new, "old")):
+            self.p, self.c, self.seen = producer, consumer, set()
+            self.bad, self.unknown, self.notes = [], [], []
+            for rule in self.roots(producer):
+                if rule in self.roots(consumer):
+                    self.structure(rule, rule, rule)
+                else:
+                    self.notes.append(f"{rule}: a root only in the {side} version")
+            result.append((f"messages of the {side} version, read by a decoder of the other one", self.bad, self.unknown, self.notes))
+        return result
+
+    # ---- Texts ----
+
+    @staticmethod
+    def show(compiler, k):
+        """A kind without what is around it."""
+        types = types_text(Diff.types(compiler, k) or ())
+        match k.kind:
+            case "UINT" | "INT" | "ENUM" | "BOOL":
+                if k.values:
+                    return f"{types}, one of " + ", ".join(map(str, sorted(k.values)))
+                low, high = compiler.span(k)[:2] if k.low is not None else (0, 1)
+                types = "int" if k.kind == "INT" and types == "uint / nint" else types
+                if (low, high) == ((0, 1) if k.kind == "BOOL" else (0, 2**64 - 1) if k.kind == "UINT" else INT32):
+                    return types
+                return f"{types} {limit(low, high)}"
+            case "FLOAT" | "HALF" | "NUMF":
+                low, high = compiler.span(k)[:2]
+                return types if (low, high) == (-math.inf, math.inf) else f"{types} {limit(low, high)}"
+            case "BSTR" | "TSTR" | "BYTES" | "CSTR":
+                low, high = (k.high, k.high) if k.kind == "BYTES" else (k.low or 0, k.high if k.high is not None else math.inf)
+                name = 'bstr' if k.kind in ('BSTR', 'BYTES') else 'tstr'
+                return name if (low, high) == (0, math.inf) else f"{name} of {limit(low, high)} bytes"
+            case "LIST" | "PAIRS":
+                low, high = k.low or 0, k.high if k.high is not None else math.inf
+                what = " / ".join(Diff.show(compiler, i.kind) for i in k.items)
+                return f"[{what}] with {limit(low, high)} items" if k.kind == "LIST" else f"{{ {what} }} with {limit(low, high)} entries"
+            case "MSG" | "PTR":
+                return Diff.rule(compiler, k.rule)
+            case "FIXED":
+                return fixed_text(k.data)
+            case "RAW":
+                return "any item"
+            case "TYPED":
+                return f"typed array #{k.tag}"
+            case "MASK":
+                return f"uint .bits {k.high:#b}"
+        return k.kind.lower()
+
+    @classmethod
+    def rule(cls, compiler, rule):
+        """A rule, as a decoder sees it."""
+        form, fields = compiler.parsed[rule]
+        if form in ("INNER", "TAG", "CBOR", "NE"):
+            return cls.wrapped(compiler, fields[0].kind)
+        return {"ARRAY": "an array", "TAIL": "an array", "MAP": "a map", "KEYS": "a map", "OPEN": "a map", "GROUP": "a sequence", "SEQ": "a sequence",
+                "CHOICE": "a choice", "FIRST": "a choice", "SELECT": "a command"}[form] + f" ({rule})"
+
+    @classmethod
+    def wrapped(cls, compiler, k):
+        """A kind with its tags, byte strings and null."""
+        text = cls.show(compiler, replace(k, wraps=(), null=False))
+        for form, number in reversed(k.wraps):
+            text = {"TAG": lambda: f"#{number}({text})", "CBOR": lambda: f"bstr .cbor {text})", "SEQ": lambda: f"[{text}]",
+                    "NE": lambda: f"{text}, not {fixed_text(number)}"}[form]()
+        return text + (", or null" if k.null else "")
+
+    def problem(self, where, p, c):
+        self.bad.append(f"{where}: {self.wrapped(self.p, p)} in the messages, {self.wrapped(self.c, c)} for the decoder")
+
+    def unsure(self, where, p, c):
+        self.unknown.append(f"{where}: {self.wrapped(self.p, p)} in the messages, {self.wrapped(self.c, c)} for the decoder: not compared")
+
+    # ---- What the encoder of p writes, read by the decoder of c. Two fields ----
+
+    @staticmethod
+    def kind(compiler, field):
+        """The kind of a field. A list with stream is known to the compiler only: the list that it reads."""
+        if field.kind.kind == "RAW" and (stream := compiler.streams.get(field.where.partition(".")[0], {}).get(field.where)):
+            _, item, least, most = stream
+            return Kind("LIST", least, None if most == "SIZE_MAX" else int(most), items=[Field("value", "0", Kind("MSG", rule=item), where=field.where)])
+        return field.kind
+
+    @staticmethod
+    def bits(k):
+        """A list of numbers stored as bits: the same items in the message."""
+        return replace(k, kind="LIST", low=k.count[0], high=k.count[1], count=(), items=[Field("value", "0", Kind("UINT", k.low, k.high))]) \
+            if k.kind == "BITS" else k
+
+    @staticmethod
+    def types(compiler, k):
+        try:
+            return compiler.cbor_types(k)
+        except KeyError:
+            return None                                  # a kind that has no CBOR type of its own
+
+    def kinds(self, p, c, where):
+        """May the decoder refuse what the encoder writes for these two fields?"""
+        p, c = self.bits(self.kind(self.p, p)), self.bits(self.kind(self.c, c))
+        if repr(p) == repr(c):
+            return
+        if c.kind == "RAW" and not c.wraps:
+            return                                      # it takes anything
+        if p.kind == "RAW" or c.kind == "RAW":
+            return self.unsure(where, p, c)
+        null = (lambda k: k.kind == "FIXED" and k.data == SIMPLE["null"])
+        if p.kind == c.kind == "FIXED" and not p.null and not c.null:
+            return None if p.data == c.data else self.problem(where, p, c)
+        if null(p) and c.null:
+            return
+        if p.null and null(c):
+            p = replace(p, null=False)                  # what the message can have besides null
+        if p.null and not c.null:
+            return self.problem(where, p, c)
+        p, c = replace(p, null=False), replace(c, null=False)
+
+        # Tags, byte strings and .ne around
+        while p.wraps and c.wraps and p.wraps[0] == c.wraps[0]:
+            p, c = replace(p, wraps=p.wraps[1:]), replace(c, wraps=c.wraps[1:])
+        if p.wraps or c.wraps:
+            return self.problem(where, p, c)
+
+        pk, ck = p.kind, c.kind
+        if pk in ("MSG", "PTR") or ck in ("MSG", "PTR"):
+            if pk in ("MSG", "PTR") and ck in ("MSG", "PTR"):
+                return self.structure(p.rule, c.rule, where)
+            return self.problem(where, p, c)
+        if pk == "FIXED" or ck == "FIXED":
+            # A number or a bool that became one value, one that the decoder takes
+            if pk == "FIXED" and ck in NUMBERS and p.data[0] >> 5 in (0, 1, 7) and self.inside(*self.p.span(p), c):
+                return
+            return self.problem(where, p, c)
+        if pk == ck == "TYPED":
+            return self.problem(where, p, c) if p.tag != c.tag or not self.inside(*self.p.span(p), c) else None
+        if pk == "MASK" or ck == "MASK":
+            if pk != ck:
+                return self.unsure(where, p, c)
+            return self.problem(where, p, c) if p.high & ~c.high else None
+        pt, ct = (self.types(compiler, k) for compiler, k in ((self.p, p), (self.c, c)))
+        if pt is None or ct is None:
+            return self.unsure(where, p, c)
+        if pk in ("LIST", "PAIRS") or ck in ("LIST", "PAIRS"):
+            if pk != ck or not pt & ct:
+                return self.problem(where, p, c)
+            if (p.low or 0) < (c.low or 0) or (p.high if p.high is not None else math.inf) > (c.high if c.high is not None else math.inf):
+                self.problem(where, p, c)
+            for a, b in zip(p.items, c.items):
+                self.kinds(a, b, f"{where}.{a.name}")
+            return
+        if pk in STRINGS and ck in STRINGS:
+            if (pk in ("BSTR", "BYTES")) != (ck in ("BSTR", "BYTES")):
+                return self.problem(where, p, c)
+            low, high = p.low or 0, p.high if p.high is not None else math.inf
+            clow, chigh = c.low or 0, c.high if c.high is not None else math.inf
+            return self.problem(where, p, c) if low < clow or high > chigh else None
+        if pk in NUMBERS and ck in NUMBERS and pt & ct:
+            return None if self.inside(*self.p.span(p), c) else self.problem(where, p, c)
+        if pt != ct or not pt & ct:
+            return self.problem(where, p, c)
+        self.unsure(where, p, c)
+
+    def inside(self, low, high, values, c):
+        """Is each number of the producer (low, high, values) one that the decoder c takes?"""
+        clow, chigh, cvalues = self.c.span(c)
+        if values:
+            return all(clow <= v <= chigh and (v in cvalues if cvalues else True) for v in values)
+        if not clow <= low <= high <= chigh:
+            return False
+        # A choice in the decoder: a range wider than it has a number that is not in it
+        return not cvalues or high - low < len(cvalues) and all(v in cvalues for v in range(low, high + 1))
+
+    # ---- Rules, by their form ----
+
+    def structure(self, pr, cr, where):
+        """Two rules: a map, the items of an array, or a choice between values."""
+        if (pr, cr) in self.seen:
+            return                                      # a rule that contains itself: the difference has to be somewhere else
+        self.seen.add((pr, cr))
+        pf, cf = self.p.parsed[pr][0], self.c.parsed[cr][0]
+        if pf in MAP_FORMS and cf in MAP_FORMS:
+            return self.maps(pr, cr)
+        if pf in ITEM_FORMS and cf in ITEM_FORMS:
+            return self.items(pr, cr, where)
+        if pf in CHOICE_FORMS and cf in CHOICE_FORMS:
+            return self.choices(pr, cr)
+        # A map, an array, a sequence or a choice: not the same kind of item, or not understood
+        same = {"MAP": "m", "KEYS": "m", "OPEN": "m", "ARRAY": "a", "TAIL": "a", "GROUP": "s", "SEQ": "s", "CHOICE": "c", "FIRST": "c", "INNER": "v",
+                "TAG": "v", "CBOR": "v", "NE": "v"}
+        if same[pf] != same[cf] and "c" not in (same[pf], same[cf]):
+            return self.problem(where, Kind("MSG", rule=pr), Kind("MSG", rule=cr))
+        self.unknown.append(f"{where}: {self.rule(self.p, pr)} in the messages, {self.rule(self.c, cr)} for the decoder: not compared")
+
+    def maps(self, pr, cr):
+        def fields(compiler, rule):
+            all_ = compiler.parsed[rule][1]
+            if any(f.more for f in all_):
+                self.unknown.append(f"{rule}: the entries of the map that have no field: not compared")
+            # The encoded key, whoever writes it: a number or a text
+            return {(f.data or head(0, int(f.key))): f for f in all_ if not f.more}
+
+        p, c = fields(self.p, pr), fields(self.c, cr)
+        for key, f in c.items():
+            g = p.get(key)
+            if f.soft:
+                continue                                 # refused is as absent there: the message is still taken
+            if g is None:
+                # Not in the messages: the decoder can do without it, or refuses
+                if f.open:
+                    self.notes.append(f"{f.where}: the decoder can do without it, the messages do not have it")
+                else:
+                    self.bad.append(f"{f.where}: the decoder needs it, the message can be without it")
+            elif g.open and not f.open:
+                self.bad.append(f"{g.where}: the decoder needs it, the message can be without it")
+            else:
+                self.kinds(g, f, g.where)
+        for key, g in p.items():
+            if key not in c:
+                self.notes.append(f"{g.where}: only in the messages: skipped by the decoder")
+
+    def items(self, pr, cr, where):
+        """The items of an array, or of a sequence, by their place, as long as each one is always one item."""
+        pform, pfields = self.p.parsed[pr]
+        cform, cfields = self.c.parsed[cr]
+
+        def plain(compiler, f):
+            return not f.repeat and not f.tail and compiler.width_kind(f.kind) is not None
+
+        n = 0
+        while n < len(pfields) and n < len(cfields) and plain(self.p, pfields[n]) and plain(self.c, cfields[n]):
+            g, f = pfields[n], cfields[n]
+            if f.open:
+                # The decoder takes it if it fits: a content that does not fit is as if it were not there
+                if not g.open:
+                    self.kinds(g, f, g.where)
+            elif g.open:
+                self.bad.append(f"{g.where}: the decoder needs this item, the message can be without it")
+            else:
+                self.kinds(g, f, g.where)
+            n += 1
+        rest_p, rest_c = pfields[n:], cfields[n:]
+        if not rest_p and not rest_c:
+            return
+        shape = (lambda f: (f.optional, f.group, f.guard, f.tail, f.kind.bare, f.kind.kind, f.kind.low, f.kind.high, f.kind.wraps))
+        if len(rest_p) == len(rest_c) and all(shape(g) == shape(f) for g, f in zip(rest_p, rest_c)):
+            # The same items from there: what is inside them can still be different
+            for g, f in zip(rest_p, rest_c):
+                if g.is_list:
+                    for a, b in zip(g.kind.items, f.kind.items):
+                        self.kinds(a, b, f"{g.where}.{a.name}")
+                else:
+                    self.kinds(g, f, g.where)
+            return
+        if len(rest_p) == len(rest_c) == 1 and rest_p[0].tail and rest_c[0].tail and rest_p[0].kind.kind == rest_c[0].kind.kind == "LIST":
+            # The list at the end of an array, without its header
+            p, c = rest_p[0].kind, rest_c[0].kind
+            if (p.low or 0) < (c.low or 0) or (p.high or math.inf) > (c.high or math.inf):
+                self.problem(rest_p[0].where, p, c)
+            self.kinds(p.items[0], c.items[0], f"{rest_p[0].where}.value")
+        elif rest_c and not rest_p:
+            needed = [f for f in rest_c if not f.open and not (f.kind.kind in ("LIST", "PAIRS") and not (f.kind.low or 0))]
+            if needed:
+                self.bad.append(f"{needed[0].where}: the decoder needs this item, the message can be without it")
+        elif rest_p and not rest_c:
+            if cform in ("GROUP", "SEQ"):
+                # Nothing after the items of a sequence: what is left is refused
+                self.bad.append(f"{rest_p[0].where}: the message can have an item after the last one of the decoder")
+        else:
+            self.unknown.append(f"{where}: the items from {n + 1}: not compared")
+
+    def choices(self, pr, cr):
+        """Each value of the producer must be one that the decoder takes: one of its choices, or its only one."""
+        if self.c.parsed[cr][0] == "SELECT" or self.p.parsed[pr][0] == "SELECT":
+            # A command whose content does not fit is UCDDL_UNKNOWN on both sides: no message is refused
+            return self.unsure(pr, Kind("MSG", rule=pr), Kind("MSG", rule=cr)) if self.c.parsed[cr][0] != "SELECT" else None
+        for g in self.alternatives(self.p, pr):
+            saved, self.bad, self.unknown, self.notes, self.seen = (self.bad, self.unknown, self.notes, self.seen), [], [], [], set(self.seen)
+            fits = False
+            for f in self.alternatives(self.c, cr):
+                self.bad, self.unknown, self.notes, self.seen = [], [], [], set(saved[3])
+                self.kinds(g, f, g.where)
+                fits = not self.bad
+                if fits:
+                    break
+            # What the try that fits found stays, the others are forgotten
+            self.bad, self.unknown, self.notes, self.seen = saved[0], saved[1] + (self.unknown if fits else []), saved[2] + (self.notes if fits else []), saved[3]
+            if not fits:
+                self.bad.append(f"{g.where}: {self.wrapped(self.p, g.kind)} in the messages, not one of the choices of the decoder")
+
+    @staticmethod
+    def alternatives(compiler, rule):
+        """The fields, or the only value of a rule."""
+        form, fields = compiler.parsed[rule]
+        return fields if form in ("CHOICE", "FIRST") else fields[:1]
+
+
+def compare(old, new):
+    """(title, problems, not compared, other changes) for each direction. old and new: two Compiler objects, analysed."""
+    return Diff(old, new).run()
+
+
+def diff_main(a, options):
+    """--diff: no C is written. Status 1 if a decoder of one version may refuse the messages of the other."""
+    old_options = "" if a.diff_options == "-" else Path(a.diff_options).read_text(encoding="utf-8")
+    versions = []
+    for cddl, opts in ((a.diff, old_options), (a.cddl, options)):
+        compiler = Compiler(Path(cddl).read_text(encoding="utf-8"), opts, a.prefix)
+        compiler.quiet = True
+        compiler.analyse()
+        versions.append(compiler)
+    text, problems = diff_text(compare(*versions), a.diff, a.cddl)
+    print(text, end="")
+    return 1 if problems else 0
+
+
+def diff_text(result, old, new):
+    """What --diff prints, and the number of problems."""
+    lines = [f"{old} to {new}", ""]
+    for title, bad, unknown, notes in result:
+        lines += [f"{title}: {len(bad)} problem{'' if len(bad) == 1 else 's'}", *(f"  {x}" for x in bad)]
+        if unknown:
+            lines += ["  not compared:", *(f"    {x}" for x in unknown)]
+        if notes:
+            lines += ["  without effect:", *(f"    {x}" for x in notes)]
+        lines.append("")
+    return "\n".join(lines), sum(len(bad) for _, bad, _, _ in result)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("cddl", type=Path)
     p.add_argument("options", help="options file, - for none")
     p.add_argument("prefix")
     p.add_argument("-I", dest="includes", action="append", default=[], help="header that has the enums: they are then not generated")
-    p.add_argument("-o", dest="out", type=Path, required=True, help="without .h nor .c")
+    p.add_argument("-o", dest="out", type=Path, help="without .h nor .c")
     p.add_argument("--names", action="store_true", help="names for ucddl_print_*() and ucddl_text()")
     p.add_argument("--direct", action="store_true", help="code that calls ucbor, without tables nor the generic encoder and decoder")
     p.add_argument("--no-enc-limits", dest="enc_limits", action="store_false",
@@ -5618,8 +6007,13 @@ def main():
                    help="with --direct: the decoder does not check the limits of the values, only that they fit in C")
     p.add_argument("--header", help="with --direct: no .h, the .c includes HEADER.h, written by the tables with the same CDDL, options, -I "
                    "and --names (without .h)")
+    p.add_argument("--diff", type=Path, metavar="OLD.cddl", help="another version of the CDDL: says whether the messages of one are read by "
+                   "the decoders of the other. Writes no C. Status 1 if one may be refused")
+    p.add_argument("--diff-options", dest="diff_options", default="-", metavar="OLD.options", help="its options file, - for none")
     a = p.parse_args()
     options = "" if a.options == "-" else Path(a.options).read_text(encoding="utf-8")
+    if a.diff:
+        return diff_main(a, options)
     h, c = Compiler(a.cddl.read_text(encoding="utf-8"), options, a.prefix).generate(a.out.name, a.includes, a.names, a.direct, a.enc_limits,
                                                                                   a.lean, a.dec_limits, a.header)
     if not a.header:
@@ -5628,4 +6022,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
