@@ -6,6 +6,8 @@
 # Builds it twice, with tables (firmware) and with code that calls ucbor (firmware-direct, ucddl.py --direct). Prints the size of each one,
 # then each function and table that is linked, with its size in bytes. Change device.cddl to see
 # what a feature costs: a float, a text, a list, a choice...
+#
+# firmware-array, -array-direct: a history whose commands are in a C array. firmware-stream, -stream-direct: read item by item (stream).
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -30,6 +32,25 @@ add_executable(firmware-direct main.c device-direct.c)
 target_compile_definitions(firmware-direct PRIVATE DIRECT)
 target_link_libraries(firmware-direct ucddl)
 
+# A history: its commands in a C array of 8 (device-array.options), or read item by item (device-stream.options). Only its decoder is linked:
+# the size of a list with max= against stream, with the tables and with --direct. The direct files include the headers of the tables.
+ucddl_generate(device.cddl device-array.options dev device-array)
+ucddl_generate(device.cddl device-stream.options dev device-stream)
+ucddl_generate(device.cddl device-array.options dev device-array-direct --direct --header device-array)
+ucddl_generate(device.cddl device-stream.options dev device-stream-direct --direct --header device-stream)
+
+foreach(list array stream)
+	add_executable(firmware-${list} main.c device-${list}.c)
+	target_compile_definitions(firmware-${list} PRIVATE HISTORY)
+	target_link_libraries(firmware-${list} ucddl)
+
+	add_executable(firmware-${list}-direct main.c device-${list}-direct.c)
+	target_compile_definitions(firmware-${list}-direct PRIVATE HISTORY DIRECT)
+	target_link_libraries(firmware-${list}-direct ucddl)
+endforeach()
+target_compile_definitions(firmware-stream PRIVATE STREAM)
+target_compile_definitions(firmware-stream-direct PRIVATE STREAM)
+
 # Direct, and the reading printed as text: firmware-json, -line, -yaml, -edn by the printers of ucddl.py (print= in device-print.options),
 # firmware-print-json by ucddl_print_json() of the encoded message with the names (--names)
 set(FORMS json line yaml edn print-json)
@@ -41,7 +62,8 @@ foreach(form ${FORMS})
 	target_link_libraries(firmware-${form} ucddl)
 endforeach()
 
-foreach(t firmware firmware-direct firmware-json firmware-line firmware-yaml firmware-edn firmware-print-json)
+foreach(t firmware firmware-direct firmware-json firmware-line firmware-yaml firmware-edn firmware-print-json firmware-array
+		firmware-array-direct firmware-stream firmware-stream-direct)
 	add_custom_command(TARGET ${t} POST_BUILD
 		COMMAND arm-none-eabi-size $<TARGET_FILE:${t}>
 		COMMAND arm-none-eabi-nm --size-sort -S -t d $<TARGET_FILE:${t}>

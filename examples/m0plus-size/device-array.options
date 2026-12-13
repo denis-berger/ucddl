@@ -1,0 +1,3 @@
+# The commands of a history in a C array of 8
+history root=dec
+history.cmds max=8

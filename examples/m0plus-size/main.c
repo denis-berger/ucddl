@@ -4,8 +4,21 @@
 #if defined(PRINT)
 #include "device-print.h"
 #include "ucddl-text.h"
+#endif
+
+#if defined(PRINT)
+#include "device-print.h"
+#include "ucddl-text.h"
 #define ENC_READING(e, r)  dev_reading_enc(e, r)
 #define DEC_COMMAND(d, c)  dev_command_dec(d, c)
+#elif defined(HISTORY)
+// A history and its commands: in a C array (device-array.options), or read item by item (device-stream.options). The names of the
+// fields are the same, so history() below is written once
+#if defined(STREAM)
+#include "device-stream.h"
+#else
+#include "device-array.h"
+#endif
 #elif defined(DIRECT)
 #include "device-direct.h"
 #define ENC_READING(e, r)  dev_reading_enc(e, r)
@@ -20,12 +33,14 @@
 static volatile uint8_t wire[32];
 static volatile size_t  wire_len;
 
+#if !defined(HISTORY)
 static void send(const uint8_t *p, size_t len)
 {
 	for (size_t i = 0; i < len; i++)
 		wire[i] = p[i];
 	wire_len = len;
 }
+#endif
 
 static size_t receive(uint8_t *p, size_t size)
 {
@@ -36,7 +51,9 @@ static size_t receive(uint8_t *p, size_t size)
 	return len;
 }
 
+#if !defined(HISTORY)
 static uint32_t every = 60;
+#endif
 
 #ifdef PRINT
 // Stands for a console
@@ -67,6 +84,52 @@ static void print(const struct dev_reading *r, const uint8_t *buf, size_t len)
 }
 #endif
 
+#if defined(HISTORY)
+static volatile uint32_t total;
+
+// A history: its id and the arguments of its commands, the last command kept
+static void history(const uint8_t *buf, size_t len)
+{
+	struct ucbor_dec   d;
+	struct dev_history h;
+	uint32_t           sum = 0;
+
+#if defined(STREAM)
+	struct ucddl_iter    it;
+	struct dev_command   c;
+
+	if (!dev_history_dec_begin(&d, &h, &it) || !ucbor_dec_done(&d))
+		return;
+
+	while (dev_history_cmds_next(&d, &it, &c)) {
+		if (c.has_arg)
+			sum += c.arg;
+	}
+	if (!dev_history_dec_end(&d, &it))
+		return;
+#else
+	if (!dev_history_dec(&d, &h) || !ucbor_dec_done(&d))
+		return;
+
+	for (uint8_t i = 0; i < h.cmds_n; i++) {
+		if (h.cmds[i].has_arg)
+			sum += h.cmds[i].arg;
+	}
+#endif
+	total = h.id + sum;
+}
+
+void reset()
+{
+	for (;;) {
+		uint8_t buf[64];
+
+		history(buf, receive(buf, sizeof(buf)));
+		wire[2] = (uint8_t)total;
+	}
+}
+
+#else
 void reset()
 {
 	for (;;) {
@@ -96,3 +159,5 @@ void reset()
 		wire[2] = (uint8_t)every;
 	}
 }
+#endif
+

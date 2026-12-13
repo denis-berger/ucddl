@@ -1,0 +1,3 @@
+# The commands of a history read item by item: no C array
+history root=dec
+history.cmds stream

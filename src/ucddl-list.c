@@ -111,36 +111,7 @@ bool ucddl_list_end(struct ucbor_enc *e, struct ucddl_list *l)
 }
 
 // -----------------------------------------------------------------------------
-// Lists decoded item by item: the iterator of the generated _next()
-
-bool ucddl_iter_open(struct ucddl_iter *it, struct ucbor_dec *d, const struct ucddl_view *view, size_t min, size_t max)
-{
-	struct ucbor_dec sub = *d;
-	size_t           n;
-
-	it->p = it->end = view->p;
-	it->left        = 0;
-
-	if (view->p == NULL)
-		return ucbor_dec_ok(d);
-
-	sub.p    = view->p;
-	sub.end  = view->p + view->len;
-	sub.open = 0;
-
-	n = ucbor_dec_array(&sub);
-	if (sub.open > d->open)
-		sub.end--;		// the break of an indefinite length
-
-	it->p    = sub.p;
-	it->end  = sub.end;
-	it->left = n;
-
-	if (!ucbor_dec_ok(&sub) || n < min || n > max)
-		ucbor_dec_fail(d);
-
-	return ucbor_dec_ok(d);
-}
+// Lists decoded item by item: the end of the iterators. ucddl_iter_open() and the others are inline, in ucddl.h
 
 bool ucddl_iter_end(struct ucbor_dec *d, const struct ucddl_iter *it, uint8_t n)
 {

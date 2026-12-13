@@ -10,3 +10,11 @@ command = [                                 ;@ root=dec
   cmd: &(cmd-reset: 0, cmd-every: 1, cmd-led: 2),
   ? arg: uint .size 4,
 ]
+
+; A list of commands: stored in a C array (device-array.options), or read item by item (device-stream.options). Decoder only, for the size
+; of each one.
+
+history = {
+  &(id: 1)   => uint .size 2,
+  ? &(cmds: 2) => [* command],
+}

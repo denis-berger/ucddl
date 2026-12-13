@@ -216,7 +216,34 @@ struct ucddl_iter {
 
 // it on the list in view, which can be absent. From min to max items, as in the CDDL: otherwise error. d: the decoder of the
 // message, after it was read
-bool ucddl_iter_open(struct ucddl_iter *it, struct ucbor_dec *d, const struct ucddl_view *view, size_t min, size_t max);
+static inline bool ucddl_iter_open(struct ucddl_iter *it, struct ucbor_dec *d, const struct ucddl_view *view, size_t min, size_t max)
+{
+	struct ucbor_dec sub = *d;
+	size_t           n;
+
+	it->p = it->end = view->p;
+	it->left        = 0;
+
+	if (view->p == NULL)
+		return ucbor_dec_ok(d);
+
+	sub.p    = view->p;
+	sub.end  = view->p + view->len;
+	sub.open = 0;
+
+	n = ucbor_dec_array(&sub);
+	if (sub.open > d->open)
+		sub.end--;		// the break of an indefinite length
+
+	it->p    = sub.p;
+	it->end  = sub.end;
+	it->left = n;
+
+	if (!ucbor_dec_ok(&sub) || n < min || n > max)
+		ucbor_dec_fail(d);
+
+	return ucbor_dec_ok(d);
+}
 
 // true: there is an item, to read with sub: a decoder on this item alone. Then ucddl_iter_dec()
 static inline bool ucddl_iter_next(struct ucbor_dec *d, struct ucddl_iter *it, struct ucbor_dec *sub)
