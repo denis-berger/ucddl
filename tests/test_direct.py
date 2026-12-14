@@ -750,6 +750,8 @@ def compare(tmp_path, gens, enc_limits=True, enc=True, lean=False, dec_limits=Tr
         for prefix, direct in (f"t{i}", False), (f"d{i}", True):
             c = ucddl.Compiler(g.cddl, options, prefix)
             c.D_ONCE = 1 if (i + SEED) % 2 else 99      # ucbor_dec_key() checks the keys seen twice, or the code of each key
+            c.D_PEEK = 2 if (i + SEED) % 3 else 99      # a choice reads the tag or the first item to know the alternative, or tries them
+            c.D_FIXED = 1 if (i + SEED) % 4 < 2 else 99  # ucbor_dec_fixed(), or the code of each fixed value
             h, code = c.generate(prefix, direct=direct, enc_limits=enc_limits or not direct, lean=lean and direct, dec_limits=dec_limits or not direct,
                                  header=f"{prefix}-tab" if direct and i % 2 else None)
             if direct and i % 2:        # --header: the header of the tables, with the same prefix

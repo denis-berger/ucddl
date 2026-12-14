@@ -26,7 +26,7 @@ from cddlparser import ast, parse
 from cddlparser.errors import ParserError
 
 # Version of the generated C, in its sha256: increase it when the output changes (tests/test_ucddl.py, test_format). Read by ucddl.cmake.
-FORMAT = 4
+FORMAT = 5
 
 # Types written with their first byte
 MAJORS = {"0": "uint", "1": "-2147483648..-1", "2": "bytes", "3": "text", "7.20": "false", "7.21": "true", "7.22": "null", "7.23": "undefined",
@@ -3054,6 +3054,8 @@ class Compiler:
     # ucbor_dec_key() checks the keys seen twice if this number of keys of the file need it or more: it costs as much as 4 checks in
     # the code of each key, on the M0+
     D_ONCE = 5
+    D_PEEK = 4          # alternatives from which d_peek() is smaller
+    D_FIXED = 4         # different fixed values of one byte to decode from which ucbor_dec_fixed() is smaller than their own code
     D_HELPERS = ("INSERT", "CBOR_ENC", "SEQ_ENC", "ROOM", "BITS_ENC", "BITS_DEC", "BITS_DEC_LEAN", "ORDER32", "ORDER64", "MAP_KEY")
 
     MAP_KEY = r"""// The key of a map entry. UINT32_MAX for any other key: the caller skips the value
@@ -3101,8 +3103,11 @@ static bool insert(struct ucbor_enc *e, size_t at, const uint8_t *head, size_t n
 	if (!ucbor_enc_ok(e))
 		return false;
 
-	memmove(e->buf + at + n, e->buf + at, len);
-	memcpy(e->buf + at, head, n);
+	// Without memmove(): it is not always linked
+	for (size_t i = len; i-- > 0;)
+		e->buf[at + n + i] = e->buf[at + i];
+	for (size_t i = 0; i < n; i++)
+		e->buf[at + i] = head[i];
 
 	return true;
 }
@@ -3476,13 +3481,17 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
                 lines.append("}")
         return lines
 
-    def d_enc_wrap(self, wrap, inner):
-        """Lines of a tag, a byte string, .ne or an array around inner."""
+    def d_enc_wrap(self, wrap, inner, count=None):
+        """Lines of a tag, a byte string, .ne or an array around inner. count: C of the number of items of the array, if it is known
+        before them."""
         form, number = wrap
         if form in ("GUARD", "INNER"):
             return inner
         if form == "TAG":
             return [f"ucbor_enc_tag(e, {self.d_int(number)});", *inner]
+        if form == "SEQ" and count is not None and not self.d_lean:
+            # Not with --lean: after an error, what was written is the same as with the tables, which count the items after them
+            return [f"ucbor_enc_array(e, {count});", *inner]
         at = self.d_var("at")
         if form in ("CBOR", "SEQ"):
             self.d_need |= {"INSERT", f"{form}_ENC"}
@@ -3495,7 +3504,8 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
     def d_enc_row(self, rows, i, v, own, depth, checked=False):
         """enc_field() of the row. checked: its value is known to be there."""
         x, wrap, flags, _, _ = rows[i]
-        body = self.d_enc_wrap(wrap, self.d_enc_row(rows, i + 1, v, own, depth)) if wrap else self.d_enc_value(x, v, own, depth)
+        count = self.d_count(rows[-1][0], own) if wrap and wrap[0] == "SEQ" else None
+        body = self.d_enc_wrap(wrap, self.d_enc_row(rows, i + 1, v, own, depth), count) if wrap else self.d_enc_value(x, v, own, depth)
         test = None if "DEF" in flags or checked else self.d_has_value(rows[i], v)
         if test is None:
             return body
@@ -3558,6 +3568,60 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
             return [f"if ({w}) {{", f"\t{key}", *self.d_tab(self.d_enc_row(r, 0, v, own, 0, True)), "}"]
         return [key, *self.d_enc_row(r, 0, v, own, 0)]
 
+    def d_items_n(self, f):
+        """Number of items that the field always writes in an array, None if it depends on the values."""
+        k = f.kind
+        if f.optional or f.group or f.guard or f.repeat or f.handler in ("RAW", "PTR") or k.kind == "SELECT":
+            return None
+        if self.d_raw(f):
+            # The program writes it: it can have any number of items, which the tables count
+            return None
+        if f.handler != "MSG" or k.wraps:
+            return 1
+        form, fields = self.parsed[k.rule]
+        if form == "GROUP":
+            n = [self.d_items_n(x) for x in fields]
+            return None if None in n else sum(n)
+        if form in ("CHOICE", "FIRST", "INNER"):
+            # The same number in each alternative
+            n = {self.d_items_n(replace(x, optional=False)) for x in fields}
+            return n.pop() if len(n) == 1 else None
+        return 1 if form in ("MAP", "KEYS", "OPEN", "ARRAY", "TAIL", "SEQ", "TAG", "CBOR", "NE") else None
+
+    def d_raw(self, f, seen=()):
+        """The field has a raw value, or one of those it contains."""
+        k = f.kind
+        if f.handler == "RAW":
+            return True
+        if k.rule in self.parsed and k.rule not in seen and any(self.d_raw(x, (*seen, k.rule)) for x in self.parsed[k.rule][1]):
+            return True
+        return any(self.d_raw(x, seen) for x in k.items)
+
+    def d_count(self, f, own):
+        """C of the number of items that a list without its own array writes, None if they have to be counted after."""
+        n = self.d_items_n(f.kind.items[-1]) if f.handler == "REPEAT" else None
+        return None if n is None else own if n == 1 else f"{own} * {n}"
+
+    def d_count_group(self, fields):
+        """C of the number of items of the fields of a group, None if they have to be counted after."""
+        fixed, terms = 0, []
+        for f in fields:
+            v, own = self.d_at("s->", f)
+            if f.repeat:
+                terms.append(self.d_count(f, own))
+                continue
+            n = self.d_items_n(replace(f, optional=False, group=None, guard=None))
+            w = self.d_written(self.d_rows(f, own, "s->")[0], v)
+            if n is None or (w is None and (f.optional or f.group or f.guard)):
+                return None
+            if w:
+                terms.append(self.d_paren(w) if n == 1 else f"{self.d_paren(w)} * {n}")
+            else:
+                fixed += n
+        if None in terms:
+            return None
+        return " + ".join([str(fixed)] * (fixed > 0 or not terms) + terms)
+
     def d_enc_group(self, fields):
         """Items of the fields, without a header."""
         lines = []
@@ -3589,7 +3653,7 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
         elif form == "GROUP":
             lines += self.d_tab(self.d_enc_group(fields))
         elif form == "SEQ":
-            lines += self.d_tab(self.d_enc_wrap(("SEQ", 0), self.d_enc_group(fields)))
+            lines += self.d_tab(self.d_enc_wrap(("SEQ", 0), self.d_enc_group(fields), self.d_count_group(fields)))
         elif form == "TAIL":
             *others, last = fields
             count = self.d_pos(others)[-1]
@@ -3647,8 +3711,13 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
                 lines.append(f"{v}.p = ucbor_dec_bstr(d, &{v}.len);")
             case "TSTR":
                 lines.append(f"{v}.p = (const uint8_t *)ucbor_dec_tstr(d, &{v}.len);")
+            case "FIXED" if self.d_fixed_fn:
+                lines.append(f'ucbor_dec_fixed(d, "{c_text(k.data)}", {len(k.data)});')
             case "FIXED":
                 n = len(k.data)
+                # The same code for the same value is merged by the compiler. One of several bytes links memcmp(), which
+                # ucbor_dec_fixed() does not need
+                self.d_fixed.add(k.data)
                 lines += ["{", "\tconst uint8_t *p = d->p;", "", "\tucbor_dec_skip(d);",
                           f'\tif (!ucbor_dec_ok(d) || d->p - p != {n} || memcmp(p, "{c_text(k.data)}", {n}) != 0)', "\t\tucbor_dec_fail(d);", "}"]
             case "BYTES":
@@ -4110,6 +4179,16 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
             for f, (v, has) in zip(fields, at):
                 lines += [f"\tcase {f.key}:", *self.d_tab(self.d_dec_field(f, v, has), 2), "\t\tbreak;"]
             lines += ["\tdefault:", "\t\tucbor_dec_fail(d);", "\t}"]
+        elif form == "FIRST" and (peek := self.d_peek(fields)):
+            # Only the alternative whose fixed value is there can fit. If it does not, the last one fails as in the tables, which try
+            # all of them: the same error, at the same place
+            setup, value, cases = peek
+            lines += ["\tconst struct ucbor_dec start = *d;", "\tstruct ucbor_dec       peek  = *d;", "", *self.d_tab(setup), f"\tswitch ({value}) {{"]
+            for f, (v, has), case in list(zip(fields, at, cases))[:-1]:
+                lines += [f"\tcase {case}:", *([f"\t\ts->type = {f.key};"] if f.key != "0" else []), *self.d_tab(self.d_dec_field(f, v, has), 2),
+                          "\t\tif (ucbor_dec_ok(d))", "\t\t\treturn;", "\t\tbreak;"]
+            f, (v, has) = fields[-1], at[-1]
+            lines += ["\t}", "", "\t*d = start;", "\tmemset(s, 0, sizeof(*s));", f"\ts->type = {f.key};", *self.d_tab(self.d_dec_field(f, v, has))]
         elif form == "FIRST":
             # The first one that fits. Nothing of a try that failed is left, as in the tables.
             lines += ["\tconst struct ucbor_dec start = *d;", ""]
@@ -4165,6 +4244,31 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
             lines += self.d_tab(absent)
         return [*lines, "}", ""]
 
+    def d_peek(self, fields):
+        """Alternatives of a choice that each start with another tag, or are arrays whose first item is another fixed value of one
+        byte: (lines that read it in peek, C of its value, value of each alternative), None if they cannot be told apart this way, or if
+        there are too few of them for the switch to be smaller than the tries."""
+        if len(fields) < self.D_PEEK:
+            return None
+        tags, firsts = [], []
+        for f in fields:
+            k = f.kind
+            wraps = f.wraps
+            tags.append(wraps[0][1] if wraps and wraps[0][0] == "TAG" else None)
+            first = None
+            if f.handler == "MSG" and not wraps and k.kind != "SELECT":
+                form, items = self.parsed[k.rule]
+                if form in ("ARRAY", "TAIL") and items:
+                    x = items[0]
+                    if x.kind.kind == "FIXED" and len(x.kind.data) == 1 and not (x.optional or x.group or x.guard or x.wraps):
+                        first = x.kind.data[0]
+            firsts.append(first)
+        if None not in tags and len(set(tags)) == len(tags):
+            return [], "ucbor_dec_tag(&peek)", [self.d_int(t) for t in tags]
+        if None not in firsts and len(set(firsts)) == len(firsts):
+            return ["ucbor_dec_array(&peek);", ""], "ucbor_dec_ok(&peek) && peek.p < peek.end ? *peek.p : -1", [f"{b:#04x}" for b in firsts]
+        return None
+
     def d_strict_rules(self, rules):
         """Rules whose checks all stay with --lean and --no-dec-limits: a failure there is tried again, it does not only refuse the
         message. Those of a try, of a choice of the first that fits or of a group choice, and those they use."""
@@ -4196,13 +4300,14 @@ static bool room(const struct ucbor_dec *d, uint16_t need)
             self.d_check(rule)
         # Structures that a decoder can try: their code is exact
         self.d_tried, before, self.d_strict, self.d_soft = set(), None, set(self.done), set()
-        self.d_once, self.d_shared, self.d_wide, self.d_i64 = False, {}, False, False
+        self.d_once, self.d_shared, self.d_wide, self.d_i64, self.d_fixed_fn = False, {}, False, False, False
         while before != self.d_tried:
-            before, self.d_need, self.d_n, self.d_checked = set(self.d_tried), set(), 0, 0
+            before, self.d_need, self.d_n, self.d_checked, self.d_fixed = set(self.d_tried), set(), 0, 0, set()
             for rule in self.done:
                 if rule in ways["dec"]:
                     self.d_dec(rule)
         self.d_once = self.d_checked >= self.D_ONCE
+        self.d_fixed_fn = any(len(x) > 1 for x in self.d_fixed) or len(self.d_fixed) >= self.D_FIXED
         # int with ucbor_dec_i64() too if the file has int64
         self.d_wide = self.d_i64
         self.d_strict, self.d_soft = self.d_strict_rules(ways["dec"]), self.d_soft_rules(ways["dec"])

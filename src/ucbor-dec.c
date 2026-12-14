@@ -326,6 +326,27 @@ int32_t ucbor_dec_ikey(struct ucbor_dec *d, uint32_t *seen, uint32_t known, int3
 	return k;
 }
 
+void ucbor_dec_fixed(struct ucbor_dec *d, const void *item, size_t len)
+{
+	const uint8_t *p = d->p, *b = item;
+
+	ucbor_dec_skip(d);
+	if (d->err)
+		return;
+	if ((size_t)(d->p - p) != len) {
+		fail(d);
+		return;
+	}
+
+	// Without memcmp(): it is not always linked
+	while (len-- > 0) {
+		if (*p++ != *b++) {
+			fail(d);
+			return;
+		}
+	}
+}
+
 bool ucbor_dec_same(const struct ucbor_dec *d, const void *item, size_t len)
 {
 	struct ucbor_dec a = *d, b;

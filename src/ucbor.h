@@ -166,6 +166,9 @@ int32_t ucbor_dec_ikey(struct ucbor_dec *d, uint32_t *seen, uint32_t known, int3
 // The next item, which is not read, is this integer or string
 bool ucbor_dec_same(const struct ucbor_dec *d, const void *item, size_t len);
 
+// Reads the next item, which must be these bytes: a fixed value in its shortest form
+void ucbor_dec_fixed(struct ucbor_dec *d, const void *item, size_t len);
+
 // For strings in chunks, which the decoder cannot return: replaces indefinite lengths by definite ones in buf, for
 // one or several items, and joins the chunks. Returns the new length, never larger. 0: not CBOR, nested too deep,
 // or no place for a count above 255 (buf is then damaged). Not inside byte strings.

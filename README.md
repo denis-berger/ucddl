@@ -12,6 +12,7 @@ The compiler generates C for now, the tables and the matching structures. Other 
 | `tools/ucddl.py` | The compiler: CDDL to C. Only needs Python 3.10 or later |
 | `tools/cddlparser` | Copy of [cddlparser](https://github.com/tidoust/cddlparser) 0.6.0, not modified |
 | `tools/ucddl.cmake` | Generates the C files when the CDDL, the options or `ucddl.py` changed. Without Python, stops the build if they are older |
+| `tools/size-m0.py` | What a CDDL adds to the flash of a Cortex-M0+, direct or tables: see [docs/direct-code-size.md](docs/direct-code-size.md) |
 | `ucddl-config.cmake`, `pyproject.toml` | CMake package (`find_package(ucddl)`, target `ucddl::ucddl`) and Python package (`ucddl` command, with the C library) |
 | `examples` | From a first message to COSE, SenML and EDHOC, recursive rules, streams, protected messages, and the size on Cortex-M0+ |
 
@@ -181,15 +182,17 @@ maps of the alternatives of a choice have in common, when their structures start
 | `examples/hello` | 2616 B | 1616 B |
 | `examples/stream` | 2688 B | 1452 B |
 | `examples/config` | 3072 B | 2112 B |
-| `examples/secure` | 3840 B | 2511 B |
+| `examples/secure` | 3840 B | 2343 B |
 | `examples/tree` | 2660 B | 1556 B |
 | EDHOC `message_1` | 3308 B | 1624 B |
-| COSE_Sign1, its headers and `Sig_structure` | 3976 B | 3147 B |
+| COSE_Sign1, its headers and `Sig_structure` | 3976 B | 2983 B |
 | SenML | 5920 B | 3648 B |
 
 `examples/m0plus-size` prints 2380 B and 1312 B: its `main.c` does more.
 
 One file is direct or tables: build both and compare with `arm-none-eabi-size`, as `examples/m0plus-size` does.
+
+What each construct of the CDDL costs in direct code, and how to write and design the CDDL for a small one: [docs/direct-code-size.md](docs/direct-code-size.md).
 
 ### Printers of the structures
 
